@@ -62,7 +62,10 @@ async function getTokenPermitDomain(
  * Get general ERC20 permit params for signing
  *
  * This provides the EIP-712 typed data that the user needs to sign
- * to authorize the Mayan forwarder contract to spend their tokens.
+ * to authorize spending their tokens. The spender is derived from the
+ * quote: gasless SWIFT orders are pulled by the Swift contract directly
+ * (the relayer calls createOrderWithSig on it), everything else goes
+ * through the Mayan forwarder.
  */
 export async function getPermitParams(
   quote: Quote,
@@ -87,6 +90,14 @@ export async function getPermitParams(
     throw new Error('Token chainId is not available');
   }
 
+  let spender: string = MAYAN_FORWARDER_CONTRACT;
+  if (quote.type === 'SWIFT' && quote.gasless) {
+    if (!quote.swiftMayanContract) {
+      throw new Error('Swift contract address is missing in quote');
+    }
+    spender = quote.swiftMayanContract;
+  }
+
   // Get domain and nonce in parallel
   const contract = new Contract(token.contract, ERC20_ABI, provider);
   const [domain, nonce] = await Promise.all([
@@ -99,7 +110,7 @@ export async function getPermitParams(
     types: PermitTypes,
     value: {
       owner: walletAddress,
-      spender: MAYAN_FORWARDER_CONTRACT,
+      spender,
       value: String(quote.effectiveAmountIn64),
       nonce: String(nonce),
       deadline,

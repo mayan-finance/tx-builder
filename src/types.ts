@@ -16,6 +16,9 @@ export function getChainCategory(chain: ChainName): ChainCategory {
   if (EVM_CHAINS.includes(chain)) return 'evm';
   if (SVM_CHAINS.includes(chain)) return 'svm';
   if (SUI_CHAINS.includes(chain)) return 'sui';
+  // HyperCore withdraws are signed by an EVM wallet (EIP-712 typed data),
+  // so they are handled by the EVM builder
+  if (chain === 'hypercore') return 'evm';
   throw new Error(`Unsupported chain: ${chain}`);
 }
 
@@ -103,24 +106,39 @@ export interface EvmTransactionResultNonGasless {
   };
 }
 
-// Gasless EVM (SWIFT only): typed data for EIP-712 signing
+// Gasless EVM: returned for SWIFT gasless orders and HyperCore withdraws alike.
+// The client flow is identical for both — it never needs to know which one it is:
+//   1. signature = wallet.signTypedData(typedData.domain, typedData.types, typedData.value)
+//   2. POST /submit { transaction, signature }  (the transaction object echoed unchanged)
 export interface EvmTransactionResultGasless {
   chainCategory: 'evm';
   quoteType: string;
   gasless: true;
+  // The exact (domain, types, value) args for ethers signTypedData()
   typedData: {
     domain: {
       name: string;
+      version?: string;
       chainId: number;
       verifyingContract: string;
     };
     types: Record<string, Array<{ name: string; type: string }>>;
     value: Record<string, unknown>;
-    primaryType: string;
   };
-  orderParams: unknown;
+  // Opaque relay data consumed by POST /submit — clients must echo it back
+  // unchanged and should not inspect it. Present or absent depending on the
+  // order kind; either way the client flow stays the same.
+  submitParams?: SwiftGaslessSubmitParams;
+}
+
+// Relay parameters for SWIFT gasless orders (internal detail of /build -> /submit,
+// opaque to clients)
+export interface SwiftGaslessSubmitParams {
+  swiftVersion: string;
   orderHash: string;
+  orderParams: unknown;
   permitParams: unknown;
+  customPayload: string;
 }
 
 export type EvmTransactionResult = EvmTransactionResultNonGasless | EvmTransactionResultGasless;
@@ -160,6 +178,21 @@ export type TransactionResult = EvmTransactionResult | SvmTransactionResult | Su
 export interface BuildTransactionResponse {
   success: true;
   transaction: TransactionResult;
+}
+
+// Submit Types (POST /submit)
+
+// Accepts the gasless transaction object returned by POST /build, unchanged,
+// together with the user's EIP-712 signature over its typedData.
+export interface SubmitTransactionRequest {
+  transaction: EvmTransactionResultGasless;
+  signature: string;
+}
+
+export interface SubmitTransactionResponse {
+  success: true;
+  // Track the order on the Mayan explorer with this id
+  orderId: string;
 }
 
 export interface ErrorResponse {
@@ -220,8 +253,10 @@ export const PermitTypes = {
   ],
 } as const;
 
-export interface PermitParamsResponse {
+// Permit is needed for this quote — typed data ready for signTypedData()
+export interface PermitParamsRequiredResponse {
   success: true;
+  required: true;
   permitParams: {
     domain: PermitTypedDataDomain;
     types: typeof PermitTypes;
@@ -229,8 +264,16 @@ export interface PermitParamsResponse {
   };
 }
 
-// HyperCore uses the same response format
-export type HyperCorePermitParamsResponse = PermitParamsResponse;
+// No permit needed for this quote (native gas token input or HyperCore withdraw)
+export interface PermitParamsNotRequiredResponse {
+  success: true;
+  required: false;
+}
+
+export type PermitParamsResponse = PermitParamsRequiredResponse | PermitParamsNotRequiredResponse;
+
+// HyperCore uses the same response format (always with permitParams)
+export type HyperCorePermitParamsResponse = PermitParamsRequiredResponse;
 
 // Fetch Quote Types
 
