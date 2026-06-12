@@ -1,6 +1,8 @@
 import {
   getSwapFromEvmTxPayload,
   getSwiftFromEvmGasLessParams,
+  getHyperCoreSwiftFromEvmGasLessParams,
+  getHyperCoreWithdrawParams,
   getQuoteSuitableReferrerAddress,
   type Quote,
   type Erc20Permit,
@@ -9,7 +11,8 @@ import type { BuildEvmTxParams, EvmTransactionResult } from '../types';
 
 /**
  * Build unsigned EVM transaction based on quote type
- * 
+ *
+ * For HyperCore withdraws (fromChain === 'hypercore'): Returns typed data for EIP-712 signing
  * For gasless SWIFT quotes: Returns typed data for EIP-712 signing (no on-chain tx)
  * For all other quotes: Returns transaction calldata for eth_sendRawTransaction
  */
@@ -18,11 +21,11 @@ export async function buildEvmTransaction(
   params: BuildEvmTxParams,
   apiKey?: string
 ): Promise<EvmTransactionResult> {
-  const { 
-    swapperAddress, 
-    destinationAddress, 
-    signerChainId, 
-    permit, 
+  const {
+    swapperAddress,
+    destinationAddress,
+    signerChainId,
+    permit,
     referrerAddresses,
     customPayload,
   } = params;
@@ -30,18 +33,56 @@ export async function buildEvmTransaction(
   const payload = customPayload ? hexToBuffer(customPayload) : undefined;
   const permitParam: Erc20Permit | undefined = permit;
 
-  // Gasless SWIFT: User signs typed data, relayer submits on-chain
-  if (quote.type === 'SWIFT' && quote.gasless) {
+  // HyperCore withdraw: User signs Hyperliquid typed data, relayer submits via /submit
+  if (quote.fromChain === 'hypercore') {
+    if (quote.type !== 'SWIFT' || !quote.gasless) {
+      throw new Error('Only SWIFT gasless quotes are supported for HyperCore withdraw');
+    }
     const referrerAddress = getQuoteSuitableReferrerAddress(quote, referrerAddresses);
-    const gaslessParams = getSwiftFromEvmGasLessParams(
+    const withdrawParams = getHyperCoreWithdrawParams(
       quote,
       swapperAddress,
       destinationAddress,
       referrerAddress,
-      signerChainId,
-      permitParam,
       payload
     );
+
+    return {
+      chainCategory: 'evm',
+      quoteType: quote.type,
+      gasless: true,
+      // No transaction - user signs typed data instead
+      typedData: {
+        domain: withdrawParams.domain,
+        types: withdrawParams.types,
+        value: withdrawParams.value,
+      },
+    };
+  }
+
+  // Gasless SWIFT: User signs typed data, relayer submits on-chain
+  if (quote.type === 'SWIFT' && quote.gasless) {
+    const referrerAddress = getQuoteSuitableReferrerAddress(quote, referrerAddresses);
+    // HyperCore deposits route through the HC deposit processor with a deposit payload
+    const gaslessParams = quote.toChain === 'hypercore'
+      ? getHyperCoreSwiftFromEvmGasLessParams(
+          quote,
+          swapperAddress,
+          destinationAddress,
+          referrerAddress,
+          signerChainId,
+          permitParam,
+          payload
+        )
+      : getSwiftFromEvmGasLessParams(
+          quote,
+          swapperAddress,
+          destinationAddress,
+          referrerAddress,
+          signerChainId,
+          permitParam,
+          payload
+        );
 
     return {
       chainCategory: 'evm',
@@ -52,11 +93,15 @@ export async function buildEvmTransaction(
         domain: gaslessParams.orderTypedData.domain,
         types: gaslessParams.orderTypedData.types,
         value: gaslessParams.orderTypedData.value,
-        primaryType: 'CreateOrder',
       },
-      orderParams: gaslessParams.orderParams,
-      orderHash: gaslessParams.orderHash,
-      permitParams: gaslessParams.permitParams,
+      // Opaque to clients - echoed back to /submit unchanged
+      submitParams: {
+        swiftVersion: gaslessParams.swiftVersion,
+        orderHash: gaslessParams.orderHash,
+        orderParams: gaslessParams.orderParams,
+        permitParams: gaslessParams.permitParams ?? null,
+        customPayload: gaslessParams.customPayload,
+      },
     };
   }
 

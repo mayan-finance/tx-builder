@@ -1,8 +1,8 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { Connection } from '@solana/web3.js';
 import { SuiClient } from '@mysten/sui/client';
-import { JsonRpcProvider } from 'ethers';
-import {fetchQuote, fetchTokenList, fetchAllTokenList, type Quote, type QuoteParams, type QuoteOptions, type ChainName, type TokenStandard, addresses} from '@mayanfinance/swap-sdk';
+import { JsonRpcProvider, ZeroAddress } from 'ethers';
+import {fetchQuote, fetchTokenList, fetchAllTokenList, submitSwiftEvmSwap, submitHyperCoreWithdraw, type Quote, type QuoteParams, type QuoteOptions, type ChainName, type TokenStandard, type SwiftEvmGasLessParams, type HyperCoreWithdrawCircleTypedData, addresses} from '@mayanfinance/swap-sdk';
 import { verifyQuoteSignature } from './utils/signature';
 import { buildTransaction, type BuilderConnections } from './builders';
 import { getPermitParams, getHyperCorePermitParams } from './utils/hypercore';
@@ -24,6 +24,8 @@ import type {
   FetchQuoteResponse,
   FetchTokensResponse,
   FetchAllTokensResponse,
+  SubmitTransactionRequest,
+  SubmitTransactionResponse,
 } from './types';
 import { getChainCategory, VALID_TOKEN_STANDARDS } from './types';
 
@@ -394,6 +396,91 @@ export function createServer(config: ServerConfig) {
     }
   });
 
+  // Submit endpoint: relay a signed gasless build result to the Mayan relayer.
+  // Accepts the gasless transaction object from POST /build, unchanged, plus the
+  // user's EIP-712 signature over its typedData. The order kind (SWIFT gasless
+  // order vs HyperCore withdraw) is detected internally from typedData.types -
+  // clients use the exact same flow for both and get back an orderId.
+  app.post('/submit', async (req: Request, res: Response<SubmitTransactionResponse | ErrorResponse>) => {
+    try {
+      const body = req.body as SubmitTransactionRequest;
+
+      if (!body?.transaction) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required field: transaction (the transaction object returned by POST /build)',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      if (!body.signature) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required field: signature',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      const transaction = body.transaction;
+      const typedData = transaction.typedData;
+      if (!typedData?.domain || !typedData?.types || !typedData?.value) {
+        return res.status(400).json({
+          success: false,
+          error: 'transaction.typedData must contain domain, types and value',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      const apiKey = req.headers['x-api-key'] as string | undefined;
+
+      // HyperCore withdraw: relayer needs the signed Hyperliquid action
+      if (typedData.types['HyperliquidTransaction:SendToEvmWithData']) {
+        const orderId = await submitHyperCoreWithdraw(
+          typedData.value as HyperCoreWithdrawCircleTypedData['value'],
+          body.signature,
+          apiKey
+        );
+        return res.json({ success: true, orderId });
+      }
+
+      // SWIFT gasless order: relayer needs the full gasless params
+      if (typedData.types['CreateOrder']) {
+        const submitParams = transaction.submitParams;
+        if (!submitParams?.orderHash || !submitParams.orderParams || !submitParams.swiftVersion) {
+          return res.status(400).json({
+            success: false,
+            error: 'Missing or incomplete transaction.submitParams - echo the transaction object from POST /build unchanged',
+            code: ERROR_CODES.INVALID_REQUEST,
+          });
+        }
+
+        const gaslessParams = {
+          swiftVersion: submitParams.swiftVersion,
+          permitParams: submitParams.permitParams ?? null,
+          orderHash: submitParams.orderHash,
+          orderParams: submitParams.orderParams,
+          customPayload: submitParams.customPayload,
+          orderTypedData: {
+            domain: typedData.domain,
+            types: typedData.types,
+            value: typedData.value,
+          },
+        } as unknown as SwiftEvmGasLessParams;
+
+        await submitSwiftEvmSwap(gaslessParams, body.signature, apiKey);
+        return res.json({ success: true, orderId: submitParams.orderHash });
+      }
+
+      return res.status(400).json({
+        success: false,
+        error: 'Unsupported transaction: expected a gasless transaction object from POST /build',
+        code: ERROR_CODES.INVALID_REQUEST,
+      });
+    } catch (error) {
+      return handleSdkError(error, res, 'Submit error');
+    }
+  });
+
   // General permit params endpoint (for ERC20 token allowance)
   app.post('/permit-params', async (req: Request, res: Response<PermitParamsResponse | ErrorResponse>) => {
     try {
@@ -427,6 +514,15 @@ export function createServer(config: ServerConfig) {
         });
       }
 
+      // No permit needed: native gas token inputs and HyperCore withdraws
+      // involve no ERC20 allowance
+      if (quote.fromChain === 'hypercore' || quote.fromToken.contract?.toLowerCase() === ZeroAddress) {
+        return res.json({
+          success: true,
+          required: false,
+        });
+      }
+
       // Get chain ID from token
       const chainId = quote.fromToken.chainId;
       if (!chainId) {
@@ -453,6 +549,7 @@ export function createServer(config: ServerConfig) {
 
       return res.json({
         success: true,
+        required: true,
         permitParams,
       });
     } catch (error) {
@@ -511,6 +608,7 @@ export function createServer(config: ServerConfig) {
 
       return res.json({
         success: true,
+        required: true,
         permitParams,
       });
     } catch (error) {
@@ -574,7 +672,8 @@ function validateParamsForChain(
   // EVM requires signerChainId
   if (chainCategory === 'evm') {
     const evmParams = params as BuildEvmTxParams;
-    if (!evmParams.signerChainId) {
+    // HyperCore withdraws sign typed data with a fixed domain, no signerChainId needed
+    if (!evmParams.signerChainId && quote.fromChain !== 'hypercore') {
       return 'EVM transactions require signerChainId in params';
     }
     if (!evmParams.swapperAddress) {
@@ -692,6 +791,7 @@ export function startServer(config: ServerConfig) {
     console.log(`   Tokens endpoint: GET http://localhost:${config.port}/tokens?chain=…`);
     console.log(`   All tokens endpoint: GET http://localhost:${config.port}/tokens/all`);
     console.log(`   Build endpoint: POST http://localhost:${config.port}/build`);
+    console.log(`   Submit endpoint: POST http://localhost:${config.port}/submit`);
   });
 
   // Start metrics server on separate port

@@ -464,6 +464,7 @@ Builds an unsigned transaction from a signed quote.
 | Chain | Required Params |
 |-------|-----------------|
 | **EVM** | `swapperAddress`, `destinationAddress`, `signerChainId`, `permit` (optional) |
+| **HyperCore (withdraw)** | `swapperAddress`, `destinationAddress` (`signerChainId` not needed) |
 | **Solana** | `swapperAddress`, `destinationAddress` |
 | **Sui** | `swapperAddress`, `destinationAddress` |
 
@@ -484,6 +485,30 @@ Builds an unsigned transaction from a signed quote.
   }
 }
 ```
+
+**EVM Gasless Response** (quotes with `"gasless": true` — this covers both SWIFT gasless orders and HyperCore withdraws): instead of transaction calldata, the response carries EIP-712 typed data. The client flow is identical for every gasless transaction — no need to know which kind it is:
+
+1. `signature = wallet.signTypedData(typedData.domain, typedData.types, typedData.value)`
+2. `POST /submit` with `{ transaction, signature }` — the `transaction` object echoed back unchanged
+
+```json
+{
+  "success": true,
+  "transaction": {
+    "chainCategory": "evm",
+    "quoteType": "SWIFT",
+    "gasless": true,
+    "typedData": {
+      "domain": { /* EIP-712 domain */ },
+      "types": { /* EIP-712 types */ },
+      "value": { /* EIP-712 message */ }
+    },
+    "submitParams": { /* optional opaque relay data - do not inspect, echo back to /submit unchanged */ }
+  }
+}
+```
+
+> **Token allowance for gasless orders**: if the input token allowance is not already in place, fetch permit typed data from [`POST /permit-params`](#get-permit-parameters-erc20) (it automatically targets the right spender for gasless quotes), have the user sign it, and pass the resulting `permit` in `params` when calling `POST /build`. It is then carried inside `submitParams` to the relayer. If `/permit-params` responds with `required: false` (e.g. HyperCore withdraws), skip the permit entirely.
 
 **Solana Response:**
 ```json
@@ -514,13 +539,52 @@ The serialized `transaction` is already partially signed by any SDK-generated ep
 
 ---
 
+### Submit (Gasless Transactions)
+
+```
+POST /submit
+```
+
+Relays a signed gasless build result to the Mayan relayer. Send the `transaction` object exactly as returned by `POST /build` together with the user's EIP-712 signature over its `typedData`. The order kind (SWIFT gasless order vs HyperCore withdraw) is detected internally — clients use the exact same request and get the exact same response shape for both.
+
+Gasless submission for Solana and Sui is not supported by this endpoint.
+
+**Request Body:**
+```json
+{
+  "transaction": { /* gasless transaction object from POST /build, unchanged */ },
+  "signature": "0x..."
+}
+```
+
+**Response:**
+```json
+{
+  "success": true,
+  "orderId": "0x..."
+}
+```
+
+`orderId` can be used to track the order on the Mayan explorer.
+
+---
+
 ### Get Permit Parameters (ERC20)
 
 ```
 POST /permit-params
 ```
 
-Gets EIP-2612 permit parameters for gasless token approvals.
+Gets EIP-2612 permit parameters for gasless token approvals. The spender is derived from the quote automatically: for gasless SWIFT quotes the permit targets the Mayan Swift contract (which pulls the tokens when the relayer submits the order); for all other quotes it targets the Mayan Forwarder.
+
+When the quote needs no permit at all — native gas token input (`fromToken` is the zero address) or a HyperCore withdraw (`fromChain: "hypercore"`) — the endpoint responds with `required: false` and no `permitParams`:
+
+```json
+{
+  "success": true,
+  "required": false
+}
+```
 
 **Request Body:**
 ```json
@@ -535,6 +599,7 @@ Gets EIP-2612 permit parameters for gasless token approvals.
 ```json
 {
   "success": true,
+  "required": true,
   "permitParams": {
     "domain": {
       "name": "USD Coin",
@@ -577,6 +642,54 @@ Pass the user's HyperCore destination address (an EVM-style `0x…` address) as 
 See the [@mayanfinance/swap-sdk README](https://www.npmjs.com/package/@mayanfinance/swap-sdk) for the full HyperCore notes.
 
 > **Note on `POST /hypercore/permit-params`**: This endpoint still exists for backwards compatibility with older clients, but it is no longer needed — see above. New integrations should ignore it.
+
+### HyperCore as a Source (Withdraw)
+
+Withdrawing from HyperCore (`fromChain: "hypercore"`) is supported for **SWIFT gasless quotes only**. The user signs Hyperliquid EIP-712 typed data with their EVM wallet — no on-chain transaction and no gas needed on their side.
+
+```typescript
+// 1. Fetch a gasless quote from hypercore
+const quoteParams = new URLSearchParams({
+  fromToken: '0x0000000000000000000000000000000000000000', // USDC (perps); spot is 0x...ffff
+  fromChain: 'hypercore',
+  toToken: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+  toChain: 'arbitrum',
+  amount: '20',
+  slippageBps: 'auto',
+  swift: 'true',
+  gasless: 'true',
+});
+const { quotes } = await (await fetch(`http://localhost:3000/quote?${quoteParams}`)).json();
+
+// 2. Build — returns typed data instead of a transaction (signerChainId not needed)
+const { transaction } = await (await fetch('http://localhost:3000/build', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    quote: quotes[0],
+    params: {
+      swapperAddress: '0xYourWalletAddress',
+      destinationAddress: '0xRecipientOnArbitrum',
+    },
+  }),
+})).json();
+
+// 3. Sign the Hyperliquid typed data
+const signature = await wallet.signTypedData(
+  transaction.typedData.domain,
+  transaction.typedData.types,
+  transaction.typedData.value
+);
+
+// 4. Submit — the relayer executes the withdraw
+const { orderId } = await (await fetch('http://localhost:3000/submit', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ transaction, signature }),
+})).json();
+```
+
+The exact same flow applies to regular SWIFT gasless EVM orders — fetch a gasless quote, build, sign `typedData`, post `{ transaction, signature }` to `/submit`, track via `orderId`.
 
 ## Usage Examples
 
