@@ -2,7 +2,10 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import {
   fetchQuote,
   fetchQuoteRaw,
+  fetchQuotePost,
+  fetchQuotePostRaw,
   buildTransaction,
+  buildTransactionRaw,
   executeSolanaTransaction,
   executeSuiTransaction,
   executeEvmTransaction,
@@ -15,6 +18,7 @@ import {
   approveForwarder,
   getAddresses,
   CHAIN_IDS,
+  SERVER_URL,
 } from './utils';
 
 // Get addresses from env keypairs or use defaults
@@ -1034,6 +1038,238 @@ describe('E2E: EVM with Permit', () => {
       console.log('Tx hash:', txHash);
       const swapData = await waitForSwapIndexed(txHash);
       console.log('Swap indexed:', swapData.status);
+    }
+  });
+});
+
+describe('Referrers (multi-referrer fees)', () => {
+  const USDC_BASE = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+  const USDC_SOLANA = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+
+  // Fee split between two wallets per network type
+  const REFERRERS = {
+    evm: [
+      { address: ADDRESSES.evm, bps: 10 },
+      { address: '0x1111111111111111111111111111111111111111', bps: 5 },
+    ],
+    solana: [
+      { address: ADDRESSES.solana, bps: 10 },
+      { address: '7HN4qCvG2dP5oagZRxj2dTGPhksgRnKCaLPjtjKEr1Ho', bps: 5 },
+    ],
+  };
+
+  // Test 23: EVM source — quote bound to referrers, build with same referrers
+  it('Test 23: Base USDC -> Solana USDC via SWIFT with multi-referrers', async () => {
+    const quotes = await fetchQuotePost({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+      referrers: REFERRERS,
+    });
+    const quote = quotes.find((q: any) => q.type === 'SWIFT');
+    expect(quote).toBeDefined();
+    // Quote must be bound to the referrer list it was fetched with
+    expect(quote.mixedRefAddress).toBeDefined();
+
+    const result = await buildTransaction(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      referrerAddresses: REFERRERS,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.transaction.chainCategory).toBe('evm');
+  });
+
+  // Test 24: Solana source — quote bound to referrers, build with same referrers
+  it('Test 24: Solana USDC -> Base USDC via SWIFT with multi-referrers', async () => {
+    const quotes = await fetchQuotePost({
+      fromToken: USDC_SOLANA,
+      fromChain: 'solana',
+      toToken: USDC_BASE,
+      toChain: 'base',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+      referrers: REFERRERS,
+    });
+    const quote = quotes.find((q: any) => q.type === 'SWIFT');
+    expect(quote).toBeDefined();
+    expect(quote.mixedRefAddress).toBeDefined();
+
+    const result = await buildTransaction(quote, {
+      swapperAddress: ADDRESSES.solana,
+      destinationAddress: ADDRESSES.evm,
+      referrerAddresses: REFERRERS,
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.transaction.chainCategory).toBe('svm');
+  });
+
+  // Test 25: quote fetched WITHOUT referrers cannot be built WITH referrers
+  it('Test 25: Build with referrers rejects a quote fetched without them', async () => {
+    const quote = await fetchQuote({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+    });
+    expect(quote.type).toBe('SWIFT');
+    expect(quote.mixedRefAddress).toBeUndefined();
+
+    const result = await buildTransactionRaw(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      referrerAddresses: REFERRERS,
+    });
+
+    expect(result.data.success).toBe(false);
+    expect(result.data.error).toContain('Mixed referrer address mismatch');
+  });
+
+  // Test 26: quote fetched WITH referrers cannot be built with the legacy
+  // single-referrer object
+  it('Test 26: Build with legacy referrerAddresses rejects a multi-referrer quote', async () => {
+    const quotes = await fetchQuotePost({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+      referrers: REFERRERS,
+    });
+    const quote = quotes.find((q: any) => q.type === 'SWIFT');
+    expect(quote?.mixedRefAddress).toBeDefined();
+
+    const result = await buildTransactionRaw(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      referrerAddresses: { evm: ADDRESSES.evm },
+    });
+
+    expect(result.data.success).toBe(false);
+    expect(result.data.error).toContain('Mixed referrer address mismatch');
+  });
+
+  // Test 27: legacy single-referrer build keeps working (backward compat)
+  it('Test 27: Build with legacy referrerAddresses object still works', async () => {
+    const quote = await fetchQuote({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+    });
+    expect(quote.type).toBe('SWIFT');
+
+    const result = await buildTransaction(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      referrerAddresses: { evm: ADDRESSES.evm, solana: ADDRESSES.solana },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.transaction.chainCategory).toBe('evm');
+  });
+
+  // Test 28: referrers request validation
+  it('Test 28: referrers is rejected on GET /quote and when mixed with referrerBps', async () => {
+    // GET /quote cannot carry structured referrers
+    const getRes = await fetch(
+      `${SERVER_URL}/quote?fromToken=${USDC_BASE}&fromChain=base&toToken=${USDC_SOLANA}&toChain=solana&amountIn64=5000000&slippageBps=auto&referrers=abc`
+    );
+    expect(getRes.status).toBe(400);
+    const getData = await getRes.json();
+    expect(getData.error).toContain('referrers');
+
+    // referrers and referrer/referrerBps are mutually exclusive
+    const postRes = await fetchQuotePostRaw({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      referrerBps: 5,
+      referrers: REFERRERS,
+    });
+    expect(postRes.status).toBe(400);
+    expect(postRes.data.error).toContain('referrers cannot be combined');
+  });
+});
+
+describe('Swift refund address validation', () => {
+  const USDC_BASE = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
+  const USDC_SOLANA = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+  const OTHER_ADDRESS = '0x1111111111111111111111111111111111111111';
+
+  // Test 29: swiftRefundAddress is SWIFT-only
+  it('Test 29: swiftRefundAddress on a non-SWIFT quote returns 400', async () => {
+    const quote = await fetchQuote({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      mctp: true,
+    });
+    expect(quote.type).toBe('MCTP');
+
+    const result = await buildTransactionRaw(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      swiftRefundAddress: OTHER_ADDRESS,
+    });
+
+    expect(result.status).toBe(400);
+    expect(result.data.error).toContain('only supported for SWIFT');
+  });
+
+  // Test 30: SWIFT + swiftRefundAddress builds; gasless orders must refund
+  // to the signer
+  it('Test 30: swiftRefundAddress on a SWIFT quote builds the order', async () => {
+    const quote = await fetchQuote({
+      fromToken: USDC_BASE,
+      fromChain: 'base',
+      toToken: USDC_SOLANA,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: true,
+    });
+    expect(quote.type).toBe('SWIFT');
+
+    const result = await buildTransactionRaw(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+      swiftRefundAddress: OTHER_ADDRESS,
+    });
+
+    if (quote.gasless) {
+      expect(result.status).toBe(400);
+      expect(result.data.error).toContain('must equal swapperAddress');
+    } else {
+      expect(result.data.success).toBe(true);
+      expect(result.data.transaction.chainCategory).toBe('evm');
     }
   });
 });

@@ -1,6 +1,6 @@
 import { Connection, Keypair, VersionedTransaction, PublicKey } from '@solana/web3.js';
 import { getAssociatedTokenAddress } from '@solana/spl-token';
-import { SuiClient } from '@mysten/sui/client';
+import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
 import { Transaction } from '@mysten/sui/transactions';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
@@ -107,7 +107,7 @@ export async function getSolanaBalance(tokenAddress: string, walletAddress: stri
 }
 
 export async function getSuiBalance(coinType: string, walletAddress: string): Promise<bigint> {
-  const suiClient = new SuiClient({ url: process.env.SUI_RPC_URL || 'https://fullnode.mainnet.sui.io:443' });
+  const suiClient = new SuiJsonRpcClient({ network: 'mainnet', url: process.env.SUI_RPC_URL || 'https://fullnode.mainnet.sui.io:443' });
 
   // Native SUI uses zero address in Mayan convention
   if (coinType === NATIVE_TOKEN_ADDRESS) {
@@ -224,6 +224,34 @@ export async function fetchQuoteRaw(params: QuoteParams): Promise<{ status: numb
   return { status: response.status, data };
 }
 
+// Fetch quote via POST /quote (for structured options: referrers,
+// extraInstructions, solanaBridgeOptions). Returns all quotes.
+export async function fetchQuotePost(body: Record<string, any>): Promise<any[]> {
+  const response = await fetch(`${SERVER_URL}/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const data = await response.json();
+  if (!data.success) throw new Error(`Quote fetch failed: ${data.error}`);
+  if (!data.quotes?.length) throw new Error('No quotes available');
+
+  return data.quotes;
+}
+
+// POST /quote returning raw response (for testing error cases)
+export async function fetchQuotePostRaw(body: Record<string, any>): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}/quote`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  const data = await response.json();
+  return { status: response.status, data };
+}
+
 // Build transaction - uses local /build endpoint
 export async function buildTransaction(quote: any, params: any): Promise<any> {
   const response = await fetch(`${SERVER_URL}/build`, {
@@ -235,6 +263,18 @@ export async function buildTransaction(quote: any, params: any): Promise<any> {
   const result = await response.json();
   if (!result.success) throw new Error(`Build failed: ${result.error}`);
   return result;
+}
+
+// Build transaction returning raw response (for testing error cases)
+export async function buildTransactionRaw(quote: any, params: any): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}/build`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ quote, params }),
+  });
+
+  const data = await response.json();
+  return { status: response.status, data };
 }
 
 // Execute Solana transaction
@@ -278,7 +318,7 @@ export async function executeSuiTransaction(result: any): Promise<string | null>
   const keypair = getSuiKeypair();
   if (!keypair || process.env.EXECUTE !== 'true') return null;
 
-  const suiClient = new SuiClient({ url: SUI_RPC_URL });
+  const suiClient = new SuiJsonRpcClient({ network: 'mainnet', url: SUI_RPC_URL });
   const txData = result.transaction;
 
   if (txData.chainCategory !== 'sui' || !txData.transaction) return null;

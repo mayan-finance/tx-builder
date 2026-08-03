@@ -1,5 +1,5 @@
 import { Connection } from '@solana/web3.js';
-import { SuiClient } from '@mysten/sui/client';
+import type { ClientWithCoreApi } from '@mysten/sui/client';
 import type { Quote } from '@mayanfinance/swap-sdk';
 import { 
   getChainCategory, 
@@ -15,7 +15,7 @@ import { buildSuiTransaction } from './sui';
 export interface BuilderConnections {
   solana: Connection;
   fogo: Connection;
-  sui: SuiClient;
+  sui: ClientWithCoreApi;
 }
 
 /**

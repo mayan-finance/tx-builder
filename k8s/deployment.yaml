@@ -27,6 +27,8 @@ spec:
           value: https://rpc.fogo.network
         - name: SUI_RPC_URL
           value: https://fullnode.mainnet.sui.io
+        - name: SUI_GRPC_URL
+          value: https://fullnode.mainnet.sui.io:443
         resources:
           requests:
             cpu: 100m

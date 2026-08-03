@@ -28,6 +28,7 @@ export async function buildEvmTransaction(
     permit,
     referrerAddresses,
     customPayload,
+    swiftRefundAddress,
   } = params;
 
   const payload = customPayload ? hexToBuffer(customPayload) : undefined;
@@ -44,7 +45,8 @@ export async function buildEvmTransaction(
       swapperAddress,
       destinationAddress,
       referrerAddress,
-      payload
+      payload,
+      swiftRefundAddress
     );
 
     return {
@@ -72,7 +74,8 @@ export async function buildEvmTransaction(
           referrerAddress,
           signerChainId,
           permitParam,
-          payload
+          payload,
+          swiftRefundAddress
         )
       : getSwiftFromEvmGasLessParams(
           quote,
@@ -81,7 +84,8 @@ export async function buildEvmTransaction(
           referrerAddress,
           signerChainId,
           permitParam,
-          payload
+          payload,
+          swiftRefundAddress
         );
 
     return {
@@ -108,6 +112,7 @@ export async function buildEvmTransaction(
   // Non-gasless: Build transaction calldata
   const options = {
     apiKey,
+    swiftRefundAddress,
   }
   const txPayload = await getSwapFromEvmTxPayload(
     quote,
