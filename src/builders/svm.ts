@@ -32,6 +32,7 @@ export async function buildSvmTransaction(
     forceSkipCctpInstructions,
     separateSwapTx,
     skipProxyMayanInstructions,
+    swiftRefundAddress,
   } = params;
 
   const payload = customPayload ? hexToBuffer(customPayload) : undefined;
@@ -49,6 +50,7 @@ export async function buildSvmTransaction(
       separateSwapTx,
       skipProxyMayanInstructions,
       apiKey,
+      swiftRefundAddress,
     }
   );
 

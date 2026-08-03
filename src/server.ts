@@ -1,6 +1,7 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import { Connection } from '@solana/web3.js';
-import { SuiClient } from '@mysten/sui/client';
+import { SuiGrpcClient } from '@mysten/sui/grpc';
+import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
 import { JsonRpcProvider, ZeroAddress } from 'ethers';
 import {fetchQuote, fetchTokenList, fetchAllTokenList, submitSwiftEvmSwap, submitHyperCoreWithdraw, type Quote, type QuoteParams, type QuoteOptions, type ChainName, type TokenStandard, type SwiftEvmGasLessParams, type HyperCoreWithdrawCircleTypedData, addresses} from '@mayanfinance/swap-sdk';
 import { verifyQuoteSignature } from './utils/signature';
@@ -79,11 +80,15 @@ export function createServer(config: ServerConfig) {
   // Apply metrics middleware
   app.use(metricsMiddleware());
 
-  // Initialize connections
+  // Initialize connections. For Sui, prefer gRPC (Mysten is deprecating
+  // JSON-RPC); the v2 JSON-RPC client is kept as a fallback so deployments
+  // that only configure SUI_RPC_URL keep working unchanged.
   const connections: BuilderConnections = {
     solana: new Connection(config.solanaRpcUrl, 'confirmed'),
     fogo: new Connection(config.fogoRpcUrl, 'confirmed'),
-    sui: new SuiClient({ url: config.suiRpcUrl }),
+    sui: config.suiGrpcUrl
+      ? new SuiGrpcClient({ network: 'mainnet', baseUrl: config.suiGrpcUrl })
+      : new SuiJsonRpcClient({ network: 'mainnet', url: config.suiRpcUrl }),
   };
 
   // Get EVM provider by chain ID
@@ -195,13 +200,13 @@ export function createServer(config: ServerConfig) {
   app.get('/quote', async (req: Request, res: Response<FetchQuoteResponse | ErrorResponse>) => {
     const query = req.query;
 
-    // extraInstructions / solanaBridgeOptions cannot be expressed as query params.
-    // Reject up-front with a clear pointer to POST /quote, since callers might
-    // try to pass them as JSON strings.
-    if (query.extraInstructions !== undefined || query.solanaBridgeOptions !== undefined) {
+    // extraInstructions / solanaBridgeOptions / referrers cannot be expressed
+    // as query params. Reject up-front with a clear pointer to POST /quote,
+    // since callers might try to pass them as JSON strings.
+    if (query.extraInstructions !== undefined || query.solanaBridgeOptions !== undefined || query.referrers !== undefined) {
       return res.status(400).json({
         success: false,
-        error: 'extraInstructions and solanaBridgeOptions are not supported on GET /quote — they require structured JSON. Use POST /quote with a JSON body instead.',
+        error: 'extraInstructions, solanaBridgeOptions and referrers are not supported on GET /quote — they require structured JSON. Use POST /quote with a JSON body instead.',
         code: ERROR_CODES.INVALID_REQUEST,
       });
     }
@@ -225,9 +230,12 @@ export function createServer(config: ServerConfig) {
       gasless: query.gasless !== undefined ? query.gasless === 'true' : undefined,
       onlyDirect: query.onlyDirect !== undefined ? query.onlyDirect === 'true' : undefined,
       fullList: query.fullList !== undefined ? query.fullList === 'true' : undefined,
+      guaranteedOutput: query.guaranteedOutput !== undefined ? query.guaranteedOutput === 'true' : undefined,
       payload: query.payload as string | undefined,
       monoChain: query.monoChain !== undefined ? query.monoChain === 'true' : undefined,
       memoHex: query.memoHex as string | undefined,
+      mpsDeposit: query.mpsDeposit !== undefined ? query.mpsDeposit === 'true' : undefined,
+      mpsUserId: query.mpsUserId as string | undefined,
     };
 
     return handleFetchQuote(body, req, res);
@@ -288,11 +296,17 @@ export function createServer(config: ServerConfig) {
       if (body.gasless !== undefined) quoteOptions.gasless = body.gasless;
       if (body.onlyDirect !== undefined) quoteOptions.onlyDirect = body.onlyDirect;
       if (body.fullList !== undefined) quoteOptions.fullList = body.fullList;
+      if (body.guaranteedOutput !== undefined) quoteOptions.guaranteedOutput = body.guaranteedOutput;
       if (body.payload) quoteOptions.payload = body.payload;
       if (body.monoChain !== undefined) quoteOptions.monoChain = body.monoChain;
       if (body.memoHex) quoteOptions.memoHex = body.memoHex;
+      if (body.mpsDeposit !== undefined) quoteOptions.mpsDeposit = body.mpsDeposit;
+      if (body.mpsUserId) quoteOptions.mpsUserId = body.mpsUserId;
 
       // POST-only options
+      if (body.referrers) {
+        quoteOptions.referrers = body.referrers;
+      }
       if (body.extraInstructions) {
         quoteOptions.extraInstructions = body.extraInstructions;
       }
@@ -697,6 +711,24 @@ function validateParamsForChain(
     }
   }
 
+  const swiftRefundAddress = (params as BuildEvmTxParams | BuildSvmTxParams).swiftRefundAddress;
+  if (swiftRefundAddress) {
+    if (chainCategory === 'sui') {
+      return 'swiftRefundAddress is not supported for swaps from Sui';
+    }
+    if (quote.type !== 'SWIFT') {
+      return `swiftRefundAddress is only supported for SWIFT quotes (this quote is ${quote.type}); other quote types always refund to the swapper wallet`;
+    }
+    // Gasless SWIFT orders must refund to the order signer; HyperCore
+    // withdraws are the exception and support a custom refund address
+    if (chainCategory === 'evm' && quote.fromChain !== 'hypercore' && quote.gasless) {
+      const evmParams = params as BuildEvmTxParams;
+      if (swiftRefundAddress.toLowerCase() !== evmParams.swapperAddress?.toLowerCase()) {
+        return 'swiftRefundAddress must equal swapperAddress for gasless SWIFT orders — fetch the quote with gasless: false to use a custom refund address';
+      }
+    }
+  }
+
   return null;
 }
 
@@ -749,6 +781,12 @@ function validateQuoteRequest(body: FetchQuoteRequest): string | null {
   // Validate slippageBps
   if (body.slippageBps !== 'auto' && typeof body.slippageBps !== 'number') {
     return 'slippageBps must be "auto" or a number (basis points, e.g., 50 = 0.5%)';
+  }
+
+  // referrers replaces the single referrer/referrerBps params — mixing them is
+  // ambiguous and the SDK rejects the referrerBps combination anyway
+  if (body.referrers && (body.referrer || body.referrerBps !== undefined)) {
+    return 'referrers cannot be combined with referrer/referrerBps — use one referrer scheme';
   }
 
   return null;

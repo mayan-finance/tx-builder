@@ -1,4 +1,4 @@
-import { SuiClient } from '@mysten/sui/client';
+import type { ClientWithCoreApi } from '@mysten/sui/client';
 import { Transaction } from '@mysten/sui/transactions';
 import {
   createSwapFromSuiMoveCalls,
@@ -30,7 +30,7 @@ function convertCoinInput(coinInput: SuiCoinInput | undefined): ComposableSuiMov
 export async function buildSuiTransaction(
   quote: Quote,
   params: BuildSuiTxParams,
-  suiClient: SuiClient,
+  suiClient: ClientWithCoreApi,
   apiKey?: string,
 ): Promise<SuiTransactionResult> {
   const {

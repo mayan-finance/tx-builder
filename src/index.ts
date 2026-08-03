@@ -25,6 +25,14 @@ const config: ServerConfig = {
   solanaRpcUrl: process.env.SOLANA_RPC_URL || 'https://api.mainnet-beta.solana.com',
   fogoRpcUrl: process.env.FOGO_RPC_URL || 'https://rpc.fogo.network',
   suiRpcUrl: process.env.SUI_RPC_URL || 'https://fullnode.mainnet.sui.io',
+  // Sui gRPC is the preferred transport. JSON-RPC is used only when the
+  // operator configured a custom SUI_RPC_URL (a private provider that still
+  // serves JSON-RPC) — Mysten has shut JSON-RPC down on the public fullnode,
+  // so a SUI_RPC_URL pointing there is treated as "not configured".
+  suiGrpcUrl: process.env.SUI_GRPC_URL
+    || (process.env.SUI_RPC_URL && !process.env.SUI_RPC_URL.includes('fullnode.mainnet.sui.io')
+      ? undefined
+      : 'https://fullnode.mainnet.sui.io:443'),
   evmRpcUrls,
 };
 

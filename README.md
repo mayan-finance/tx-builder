@@ -58,7 +58,8 @@ cp .env.example .env
 | `PORT` | Server port | `3000` |
 | `EXPECTED_SIGNER_ADDRESS` | Quote signature verification address | Mayan signer |
 | `SOLANA_RPC_URL` | Solana RPC endpoint | Public RPC |
-| `SUI_RPC_URL` | Sui RPC endpoint | Public RPC |
+| `SUI_GRPC_URL` | Sui gRPC endpoint (preferred transport) | Public gRPC (`https://fullnode.mainnet.sui.io:443`) |
+| `SUI_RPC_URL` | Sui JSON-RPC endpoint — only used when set to a custom (non-public-fullnode) provider and `SUI_GRPC_URL` is unset. Mysten has shut JSON-RPC down on the public fullnode, so pointing this at `fullnode.mainnet.sui.io` falls back to gRPC. | Public RPC |
 | `FOGO_RPC_URL` | Fogo RPC endpoint | Public RPC |
 | `ETHEREUM_RPC_URL` | Ethereum RPC endpoint | Public RPC |
 | `BASE_RPC_URL` | Base RPC endpoint | Public RPC |
@@ -340,6 +341,9 @@ GET /quote?fromToken=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913&fromChain=base&t
 | `gasDrop` | number | No | Native token to receive on destination |
 | `referrer` | string | No | Referrer address |
 | `referrerBps` | number | No | Referrer fee in basis points |
+| `guaranteedOutput` | boolean | No | Guaranteed-output quote mode (defaults to `true` in the SDK) |
+| `mpsDeposit` | boolean | No | Request a Mayan Payment Service deposit address quote — the returned quote carries `mpsDepositAddress` and users simply send tokens there instead of signing a swap transaction |
+| `mpsUserId` | string | No | Mayan Payment Service user id, forwarded with `mpsDeposit` quotes |
 
 *Either `amountIn64` or `amount` is required. `amountIn64` is recommended for precision.
 
@@ -361,17 +365,21 @@ GET /quote?fromToken=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913&fromChain=base&t
 }
 ```
 
+#### Deposit address (Mayan Payment Service)
+
+If you want to receive funds via a deposit address — users simply send tokens to a generated address instead of signing swap transactions — fetch the quote with `mpsDeposit: true` (plus your `mpsUserId`). The returned quote carries the generated address in `mpsDepositAddress`; no `/build` call is needed. See the [Mayan Payment Service docs](https://docs.mayan.finance/payment-service).
+
 ---
 
-### Fetch Quote (POST — for `extraInstructions` and `solanaBridgeOptions`)
+### Fetch Quote (POST — for `extraInstructions`, `solanaBridgeOptions` and `referrers`)
 
 ```
 POST /quote
 ```
 
-`@mayanfinance/swap-sdk` v13+ calls Mayan's quoter via HTTP POST by default. This route mirrors that flow: it accepts the same fields as `GET /quote` plus two structured options that can't be expressed in a query string — `extraInstructions` and `solanaBridgeOptions`.
+`@mayanfinance/swap-sdk` v13+ calls Mayan's quoter via HTTP POST by default. This route mirrors that flow: it accepts the same fields as `GET /quote` plus structured options that can't be expressed in a query string — `extraInstructions`, `solanaBridgeOptions` and `referrers`.
 
-If you pass `extraInstructions` or `solanaBridgeOptions` to `GET /quote`, the server returns a `400 INVALID_REQUEST` pointing you here.
+If you pass `extraInstructions`, `solanaBridgeOptions` or `referrers` to `GET /quote`, the server returns a `400 INVALID_REQUEST` pointing you here.
 
 **Request Body:**
 ```json
@@ -437,6 +445,34 @@ Forwarded to the SDK as-is, with one transport detail: `customPayload` is sent o
 
 See the [@mayanfinance/swap-sdk README](https://www.npmjs.com/package/@mayanfinance/swap-sdk) for the full semantics of each option.
 
+#### `referrers` (multiple referrer fees)
+
+When the referrer fee should be split between more than one wallet, pass `referrers` instead of the single `referrer`/`referrerBps` params (mixing them returns `400 INVALID_REQUEST`). Each entry sets its own wallet address and fee share in bps (an integer, up to 255 bps per referrer):
+
+```json
+{
+  "fromToken": "...",
+  "fromChain": "avalanche",
+  "toToken": "...",
+  "toChain": "solana",
+  "amountIn64": "250000000",
+  "slippageBps": "auto",
+
+  "referrers": {
+    "evm": [
+      { "address": "FIRST EVM WALLET", "bps": 10 },
+      { "address": "SECOND EVM WALLET", "bps": 5 }
+    ],
+    "solana": [
+      { "address": "FIRST SOLANA WALLET", "bps": 10 },
+      { "address": "SECOND SOLANA WALLET", "bps": 5 }
+    ]
+  }
+}
+```
+
+A quote is bound to the referrer list it was fetched with: pass the **same** `referrers` object as `params.referrerAddresses` when calling `POST /build`, otherwise the build fails with a mixed-referrer mismatch error. If you have a single referrer wallet per network type, keep using `referrer`/`referrerBps` — `referrers` is only needed when the fee is split between multiple wallets.
+
 ---
 
 ### Build Transaction
@@ -467,6 +503,22 @@ Builds an unsigned transaction from a signed quote.
 | **HyperCore (withdraw)** | `swapperAddress`, `destinationAddress` (`signerChainId` not needed) |
 | **Solana** | `swapperAddress`, `destinationAddress` |
 | **Sui** | `swapperAddress`, `destinationAddress` |
+
+**Optional params (all chains):**
+
+| Param | Type | Description |
+|-------|------|-------------|
+| `referrerAddresses` | object | Single referrer wallet per network type (`{ "evm": "0x..", "solana": "..", "sui": ".." }`), or — when the quote was fetched with the `referrers` option — the same multi-referrer object |
+| `customPayload` | string (hex) | Custom payload bytes |
+| `swiftRefundAddress` | string | **SWIFT quotes only, EVM/Solana source** — source-chain address that receives the refund if the order cannot be completed (defaults to `swapperAddress`). See below. |
+
+#### `swiftRefundAddress` (custom refund address)
+
+By default, a SWIFT order that cannot be completed refunds to the swapper wallet on the source chain. Pass `swiftRefundAddress` to receive refunds at a different source-chain address — useful when the initiating wallet cannot receive funds back.
+
+- Only supported on `SWIFT` quotes; the server returns `400 INVALID_REQUEST` for other quote types (which always refund to the swapper wallet).
+- Not supported for swaps from Sui.
+- Gasless SWIFT orders must refund to the order signer: fetch the quote with `gasless: false` to use a custom refund address (HyperCore withdraws are the exception and accept it).
 
 **EVM Response:**
 ```json

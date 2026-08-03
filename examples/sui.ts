@@ -6,7 +6,7 @@
  * 2. MCTP: Sui -> Base (USDC)
  */
 
-import { SuiClient } from '@mysten/sui/client';
+import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
 import { Transaction } from '@mysten/sui/transactions';
 import { Ed25519Keypair } from '@mysten/sui/keypairs/ed25519';
 import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
@@ -14,7 +14,7 @@ import { decodeSuiPrivateKey } from '@mysten/sui/cryptography';
 const SERVER_URL = 'https://tx-builder.mayan.finance';
 const SUI_RPC_URL = process.env.SUI_RPC_URL || 'https://fullnode.mainnet.sui.io:443';
 
-const suiClient = new SuiClient({ url: SUI_RPC_URL });
+const suiClient = new SuiJsonRpcClient({ network: 'mainnet', url: SUI_RPC_URL });
 
 let keypair: Ed25519Keypair | undefined;
 if (process.env.SUI_PRIVATE_KEY) {

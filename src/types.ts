@@ -1,4 +1,4 @@
-import type { Quote, Erc20Permit, ReferrerAddresses, ChainName, TokenStandard, QuoteOptions, QuoteParams, Token } from '@mayanfinance/swap-sdk';
+import type { Quote, Erc20Permit, ReferrerAddresses, ChainReferrers, ChainName, TokenStandard, QuoteOptions, QuoteParams, Token } from '@mayanfinance/swap-sdk';
 
 // Chain categories for routing
 export type ChainCategory = 'evm' | 'svm' | 'sui';
@@ -33,7 +33,9 @@ export interface PermitParams extends Erc20Permit {}
 // Request types for building transactions
 export interface BuildTxBaseParams {
   destinationAddress: string;
-  referrerAddresses?: ReferrerAddresses;
+  // Single referrer wallet per network type (legacy) or, when the quote was
+  // fetched with the `referrers` option, the same multi-referrer object
+  referrerAddresses?: ReferrerAddresses | ChainReferrers;
   customPayload?: string; // hex encoded
 }
 
@@ -42,6 +44,9 @@ export interface BuildEvmTxParams extends BuildTxBaseParams {
   signerChainId: number | string;
   permit?: PermitParams;
   usdcPermitSignature?: string;
+  // SWIFT quotes only: source-chain address that receives the refund if the
+  // order cannot be completed (defaults to swapperAddress)
+  swiftRefundAddress?: string;
 }
 
 export interface BuildSvmTxParams extends BuildTxBaseParams {
@@ -51,6 +56,9 @@ export interface BuildSvmTxParams extends BuildTxBaseParams {
   forceSkipCctpInstructions?: boolean;
   separateSwapTx?: boolean;
   skipProxyMayanInstructions?: boolean;
+  // SWIFT quotes only: source-chain address that receives the refund if the
+  // order cannot be completed (defaults to swapperAddress)
+  swiftRefundAddress?: string;
 }
 
 // SUI coin input - either by object ID or as a result from prior move call
@@ -209,6 +217,9 @@ export interface ServerConfig {
   solanaRpcUrl: string;
   fogoRpcUrl: string;
   suiRpcUrl: string;
+  // When set, Sui traffic uses gRPC (recommended — Mysten is deprecating
+  // JSON-RPC); otherwise suiRpcUrl is used with the JSON-RPC client
+  suiGrpcUrl?: string;
   // EVM RPC URLs by chain ID
   evmRpcUrls: Record<number, string>;
 }
@@ -330,13 +341,20 @@ export interface FetchQuoteRequest {
   gasless?: boolean;
   onlyDirect?: boolean;
   fullList?: boolean;
+  guaranteedOutput?: boolean;
   payload?: string;
   monoChain?: boolean;
   memoHex?: string;
+  // Mayan Payment Service: request a deposit address instead of a swap tx
+  mpsDeposit?: boolean;
+  mpsUserId?: string;
 
   // POST-only options (cannot be expressed in a query string)
   extraInstructions?: ExtraInstructionsOption;
   solanaBridgeOptions?: SolanaBridgeOptionsRequest;
+  // Split the referrer fee between multiple wallets; mutually exclusive with
+  // the referrer/referrerBps params
+  referrers?: ChainReferrers;
 }
 
 export interface FetchQuoteResponse {
@@ -372,5 +390,5 @@ export interface FetchAllTokensResponse {
   tokens: { [chain: string]: Token[] };
 }
 
-export type { Quote, QuoteParams, QuoteOptions, Token, TokenStandard };
+export type { Quote, QuoteParams, QuoteOptions, Token, TokenStandard, ChainReferrers, ReferrerAddresses };
 
