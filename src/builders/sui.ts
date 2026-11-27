@@ -2,6 +2,7 @@ import type { ClientWithCoreApi } from '@mysten/sui/client';
 import { Transaction } from '@mysten/sui/transactions';
 import {
   createSwapFromSuiMoveCalls,
+  getBlinkGaslessFromSuiTransaction,
   type Quote,
   type ComposableSuiMoveCallsOptions,
 } from '@mayanfinance/swap-sdk';
@@ -41,6 +42,7 @@ export async function buildSuiTransaction(
     inputCoin,
     whFeeCoin,
     builtTransaction,
+    refundAddress,
   } = params;
 
   const payload = customPayload ? hexToBuffer(customPayload) : undefined;
@@ -49,6 +51,10 @@ export async function buildSuiTransaction(
   const options: ComposableSuiMoveCallsOptions = {
     apiKey,
   };
+
+  if (refundAddress) {
+    options.refundAddress = refundAddress;
+  }
 
   if (inputCoin) {
     options.inputCoin = convertCoinInput(inputCoin);
@@ -61,6 +67,35 @@ export async function buildSuiTransaction(
   if (builtTransaction) {
     const txBytes = Buffer.from(builtTransaction, 'base64');
     options.builtTransaction = Transaction.from(txBytes);
+  }
+
+  // Gasless BLINK: the gas is owned by the Blink sponsor, so the client cannot
+  // execute this transaction. It signs as the swapper and POST /submit relays it.
+  if (quote.type === 'BLINK' && quote.gasless) {
+    if (payload) {
+      throw new Error('Custom payload is not supported for BLINK');
+    }
+    const blink = await getBlinkGaslessFromSuiTransaction(
+      quote,
+      swapperAddress,
+      destinationAddress,
+      referrerAddresses,
+      suiClient,
+      options
+    );
+    const sponsoredTx = await blink.transaction.build({ client: suiClient });
+
+    return {
+      chainCategory: 'sui',
+      quoteType: quote.type,
+      gasless: true,
+      transaction: Buffer.from(sponsoredTx).toString('base64'),
+      // Opaque to clients - echoed back to /submit unchanged
+      submitParams: {
+        quoteHash: blink.quoteHash,
+        orderParams: blink.orderParams,
+      },
+    };
   }
 
   const transaction = await createSwapFromSuiMoveCalls(

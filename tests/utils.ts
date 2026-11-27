@@ -174,8 +174,12 @@ export interface QuoteParams {
   mctp?: boolean;
   fastMctp?: boolean;
   monoChain?: boolean;
+  blink?: boolean;
 }
 
+// Returns the best quote of the route types that were asked for. Like the
+// other types, BLINK is left out unless asked for: without the swap addresses
+// it would only be a price preview, which cannot be built.
 export async function fetchQuote(params: QuoteParams): Promise<any> {
   const queryParams = new URLSearchParams({
     fromToken: params.fromToken,
@@ -188,6 +192,7 @@ export async function fetchQuote(params: QuoteParams): Promise<any> {
     mctp: String(params.mctp ?? false),
     fastMctp: String(params.fastMctp ?? false),
     monoChain: String(params.monoChain ?? false),
+    blink: String(params.blink ?? false),
   });
 
   const response = await fetch(`${SERVER_URL}/quote?${queryParams}`, {
@@ -214,6 +219,7 @@ export async function fetchQuoteRaw(params: QuoteParams): Promise<{ status: numb
     mctp: String(params.mctp ?? false),
     fastMctp: String(params.fastMctp ?? false),
     monoChain: String(params.monoChain ?? false),
+    blink: String(params.blink ?? false),
   });
 
   const response = await fetch(`${SERVER_URL}/quote?${queryParams}`, {
@@ -462,4 +468,29 @@ export async function waitForSwapIndexed(sourceTxHash: string, timeoutMs: number
   }
 
   throw new Error(`Swap not indexed after ${timeoutMs}ms: ${sourceTxHash}`);
+}
+
+// Raw helpers for endpoints and params the typed helpers above do not cover
+export async function getQuoteRaw(query: Record<string, string>): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}/quote?${new URLSearchParams(query)}`, { method: 'GET' });
+  return { status: response.status, data: await response.json() };
+}
+
+export async function postJsonRaw(path: string, body: unknown): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, data: await response.json() };
+}
+
+// The BLINK quote of a route, or undefined when Blink does not offer the route
+// right now (it depends on Blink's inventory). BLINK is on by default; the
+// quote can be built when the query has destinationAddress and swapperAddress.
+export async function fetchBlinkQuote(query: Record<string, string>): Promise<any | undefined> {
+  const { data } = await getQuoteRaw({ slippageBps: 'auto', ...query });
+  if (!data.success) return undefined;
+  const wantGasless = query.gasless === 'true';
+  return data.quotes.find((q: any) => q.type === 'BLINK' && Boolean(q.gasless) === wantGasless);
 }

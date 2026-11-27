@@ -1,9 +1,15 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { ethers } from 'ethers';
+import { VersionedTransaction } from '@solana/web3.js';
+import { addresses as sdkAddresses } from '@mayanfinance/swap-sdk';
 import {
   fetchQuote,
   fetchQuoteRaw,
   fetchQuotePost,
   fetchQuotePostRaw,
+  getQuoteRaw,
+  postJsonRaw,
+  fetchBlinkQuote,
   buildTransaction,
   buildTransactionRaw,
   executeSolanaTransaction,
@@ -1068,6 +1074,8 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
+      // Where Blink serves the route, its quote replaces the SWIFT one in the list
+      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1096,6 +1104,8 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
+      // Where Blink serves the route, its quote replaces the SWIFT one in the list
+      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1148,6 +1158,8 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
+      // Where Blink serves the route, its quote replaces the SWIFT one in the list
+      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1296,5 +1308,547 @@ describe('Quote Error Handling', () => {
     // Should include data from SDK
     expect(result.data.data).toBeDefined();
     expect(result.data.data.minAmountIn).toBeDefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// swap-sdk 16: BLINK quotes, the approval endpoint and refundAddress.
+//
+// Blink serves a route only while it holds inventory for it, so a test that
+// needs a BLINK quote skips itself when none is offered instead of failing.
+// ---------------------------------------------------------------------------
+
+const BLINK_TOKENS = {
+  usdcBase: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+  usdcArbitrum: '0xaf88d065e77c8cC2239327C5EDb3A432268e5831',
+  usdcSolana: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
+  usdcSui: '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC',
+};
+const OTHER_EVM_ADDRESS = '0x1111111111111111111111111111111111111111';
+const OTHER_SOLANA_ADDRESS = '7HN4qCvG2dP5oagZRxj2dTGPhksgRnKCaLPjtjKEr1Ho';
+
+const isBlink = (quote: any) => quote.type === 'BLINK';
+
+describe('BLINK quotes: default, opt-out and price previews', () => {
+  // Solana -> Base is a route where BLINK ranks first whenever it is offered
+  const route = {
+    fromToken: BLINK_TOKENS.usdcSolana,
+    fromChain: 'solana',
+    toToken: BLINK_TOKENS.usdcBase,
+    toChain: 'base',
+    amountIn64: '5000000',
+    slippageBps: 'auto',
+  };
+  const evmRoute = {
+    fromToken: BLINK_TOKENS.usdcArbitrum,
+    fromChain: 'arbitrum',
+    toToken: BLINK_TOKENS.usdcBase,
+    toChain: 'base',
+    amountIn64: '50000000',
+    slippageBps: 'auto',
+  };
+  const blinkOrder = (quote: any) => quote.blinkQuote?.crossChain ?? quote.blinkQuote?.sameChainSwap;
+
+  // Test 31: BLINK is on by default, as in the SDK, and can be turned off per request
+  it('Test 31: /quote offers BLINK by default and leaves it out with blink=false', async (ctx) => {
+    const off = await getQuoteRaw({ ...route, blink: 'false' });
+    expect(off.status).toBe(200);
+    expect(off.data.quotes.length).toBeGreaterThan(0);
+    expect(off.data.quotes.some(isBlink)).toBe(false);
+
+    const offWithAddresses = await getQuoteRaw({
+      ...route,
+      blink: 'false',
+      destinationAddress: ADDRESSES.evm,
+      swapperAddress: ADDRESSES.solana,
+    });
+    expect(offWithAddresses.data.quotes.some(isBlink)).toBe(false);
+
+    const byDefault = await getQuoteRaw(route);
+    expect(byDefault.status).toBe(200);
+    expect(byDefault.data.quotes.length).toBeGreaterThan(0);
+    // Whether Blink serves the route right now depends on its inventory
+    if (!byDefault.data.quotes.some(isBlink)) return ctx.skip();
+
+    const explicit = await getQuoteRaw({ ...route, blink: 'true' });
+    expect(explicit.status).toBe(200);
+    expect(explicit.data.quotes.some(isBlink)).toBe(true);
+  });
+
+  // Test 32: a BLINK order carries no payload or memo
+  it('Test 32: a request with a payload or memo never gets a BLINK quote', async () => {
+    const expectNoBlink = (result: { status: number; data: any }) => {
+      if (result.status === 200) {
+        expect(result.data.quotes.length).toBeGreaterThan(0);
+        expect(result.data.quotes.some(isBlink)).toBe(false);
+      } else {
+        // BLINK was the only route the price API offered
+        expect(result.status).toBe(400);
+        expect(result.data.code).toBe('PAYLOAD_NOT_SUPPORTED');
+        expect(result.data.error).toContain('not supported on this route');
+      }
+    };
+    const addresses = { destinationAddress: ADDRESSES.evm, swapperAddress: ADDRESSES.solana };
+
+    expectNoBlink(await fetchQuotePostRaw({ ...route, ...addresses, payload: '0x1234' }));
+    expectNoBlink(await fetchQuotePostRaw({ ...route, ...addresses, solanaBridgeOptions: { customPayload: '1234' } }));
+    expectNoBlink(await getQuoteRaw({ ...route, memoHex: '0x1234' }));
+    // Sending blink: true next to a payload is not an error of its own
+    expectNoBlink(await fetchQuotePostRaw({ ...route, blink: true, payload: '0x1234' }));
+
+    // With BLINK turned off the routes that carry a payload are all there
+    const off = await fetchQuotePostRaw({ ...route, blink: false, payload: '0x1234' });
+    expect(off.status).toBe(200);
+    expect(off.data.quotes.some(isBlink)).toBe(false);
+  });
+
+  // Test 33: the order is bound to recipient and signer when the quote is issued
+  it('Test 33: a BLINK quote carries its order only when fetched with the addresses', async (ctx) => {
+    const preview = await getQuoteRaw(route);
+    expect(preview.status).toBe(200);
+    const previews = preview.data.quotes.filter(isBlink);
+    for (const quote of previews) {
+      expect(blinkOrder(quote)?.quoteHash).toBeUndefined();
+      expect(quote.signature).toBeDefined();
+    }
+
+    const complete = await getQuoteRaw({
+      ...route,
+      destinationAddress: ADDRESSES.evm,
+      swapperAddress: ADDRESSES.solana,
+    });
+    expect(complete.status).toBe(200);
+    const completes = complete.data.quotes.filter(isBlink);
+    for (const quote of completes) {
+      expect(blinkOrder(quote)?.quoteHash).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(quote.signature).toBeDefined();
+    }
+
+    if (previews.length === 0 && completes.length === 0) return ctx.skip();
+  });
+
+  // Test 34: fetching the quote again with the addresses is up to the client
+  it('Test 34: a BLINK quote fetched without the addresses is refused with QUOTE_INCOMPLETE', async (ctx) => {
+    const { data } = await getQuoteRaw(route);
+    const preview = data.quotes?.find(isBlink);
+    const evm = await getQuoteRaw(evmRoute);
+    const evmPreview = evm.data.quotes?.find(isBlink);
+    if (!preview && !evmPreview) return ctx.skip();
+
+    const expectIncomplete = (result: { status: number; data: any }) => {
+      expect(result.status).toBe(400);
+      expect(result.data.code).toBe('QUOTE_INCOMPLETE');
+      expect(result.data.error).toContain('Fetch the quote again with destinationAddress and swapperAddress');
+    };
+
+    if (preview) {
+      expectIncomplete(await buildTransactionRaw(preview, {
+        swapperAddress: ADDRESSES.solana,
+        destinationAddress: ADDRESSES.evm,
+      }));
+    }
+
+    if (evmPreview) {
+      expectIncomplete(await buildTransactionRaw(evmPreview, {
+        swapperAddress: ADDRESSES.evm,
+        destinationAddress: ADDRESSES.evm,
+        signerChainId: CHAIN_IDS.arbitrum,
+      }));
+      expectIncomplete(await postJsonRaw('/approval', { quote: evmPreview, walletAddress: ADDRESSES.evm }));
+      expectIncomplete(await postJsonRaw('/permit-params', { quote: evmPreview, walletAddress: ADDRESSES.evm }));
+
+      // The same route fetched with the addresses builds
+      const complete = await fetchBlinkQuote({
+        ...evmRoute,
+        destinationAddress: ADDRESSES.evm,
+        swapperAddress: ADDRESSES.evm,
+      });
+      if (complete) {
+        const built = await buildTransactionRaw(complete, {
+          swapperAddress: ADDRESSES.evm,
+          destinationAddress: ADDRESSES.evm,
+          signerChainId: CHAIN_IDS.arbitrum,
+        });
+        expect(built.status).toBe(200);
+        expect(built.data.transaction.quoteType).toBe('BLINK');
+      }
+    }
+  });
+});
+
+describe('BLINK quotes', () => {
+  const baseToSolana = (swapperAddress: string, extra: Record<string, string> = {}) => ({
+    fromToken: BLINK_TOKENS.usdcBase,
+    fromChain: 'base',
+    toToken: BLINK_TOKENS.usdcSolana,
+    toChain: 'solana',
+    amountIn64: '5000000',
+    destinationAddress: ADDRESSES.solana,
+    swapperAddress,
+    ...extra,
+  });
+
+  // Test 35: BLINK deposits bypass the forwarder; /approval names the contract to approve
+  it('Test 35: Base USDC -> Solana USDC via BLINK builds a deposit and names its spender', async (ctx) => {
+    const quote = await fetchBlinkQuote(baseToSolana(ADDRESSES.evm));
+    if (!quote) return ctx.skip();
+
+    const result = await buildTransaction(quote, {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+    });
+    const tx = result.transaction;
+    expect(tx.chainCategory).toBe('evm');
+    expect(tx.quoteType).toBe('BLINK');
+    expect(tx.gasless).toBe(false);
+    expect(tx.directTransfer).toBeUndefined();
+    expect(tx.transaction.to.toLowerCase()).not.toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
+    expect(tx.transaction.to.toLowerCase()).not.toBe(BLINK_TOKENS.usdcBase);
+
+    const approval = await postJsonRaw('/approval', { quote, walletAddress: ADDRESSES.evm });
+    expect(approval.status).toBe(200);
+    expect(approval.data.required).toBe(true);
+    expect(approval.data.token.toLowerCase()).toBe(BLINK_TOKENS.usdcBase);
+    expect(approval.data.amount).toBe('5000000');
+    // The deposit is pulled by the contract the transaction calls
+    expect(approval.data.spender.toLowerCase()).toBe(tx.transaction.to.toLowerCase());
+    if (!approval.data.allowanceEnough) {
+      expect(approval.data.transactions.length).toBeGreaterThan(0);
+      expect(approval.data.transactions[0].to.toLowerCase()).toBe(BLINK_TOKENS.usdcBase);
+      expect(approval.data.transactions[0].chainId).toBe(CHAIN_IDS.base);
+    }
+
+    // A permit for a BLINK deposit never names the forwarder
+    const permit = await postJsonRaw('/permit-params', { quote, walletAddress: ADDRESSES.evm });
+    expect(permit.status).toBe(200);
+    if (permit.data.required) {
+      expect(permit.data.permitParams.value.spender.toLowerCase())
+        .not.toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
+      expect(permit.data.permitParams.value.value).toBe('5000000');
+    }
+  });
+
+  // Test 36: the direct transfer is opt-in and only for an externally owned swapper
+  it('Test 36: allowBlinkEvmDirectTransfer turns the deposit into a plain transfer for an EOA', async (ctx) => {
+    // A wallet that has never been used: no code, so a plain EOA
+    const eoa = ethers.Wallet.createRandom().address;
+    const quote = await fetchBlinkQuote(baseToSolana(eoa));
+    if (!quote || !quote.blinkQuote?.crossChain?.directTransfer) return ctx.skip();
+
+    const params = { swapperAddress: eoa, destinationAddress: ADDRESSES.solana, signerChainId: CHAIN_IDS.base };
+
+    const viaEscrow = await buildTransaction(quote, params);
+    expect(viaEscrow.transaction.directTransfer).toBeUndefined();
+    expect(viaEscrow.transaction.transaction.to.toLowerCase()).not.toBe(BLINK_TOKENS.usdcBase);
+
+    const direct = await buildTransaction(quote, { ...params, allowBlinkEvmDirectTransfer: true });
+    expect(direct.transaction.directTransfer).toBe(true);
+    expect(direct.transaction.transaction.to.toLowerCase()).toBe(BLINK_TOKENS.usdcBase);
+    // transfer(address,uint256) followed by the 32-byte quote hash: exactly 100 bytes
+    expect(direct.transaction.transaction.data.startsWith('0xa9059cbb')).toBe(true);
+    expect(direct.transaction.transaction.data.length).toBe(2 + 100 * 2);
+    expect(direct.transaction.transaction.data.endsWith(quote.blinkQuote.crossChain.quoteHash.slice(2))).toBe(true);
+
+    // The approval endpoints describe the same deposit when given the same flag
+    const approval = await postJsonRaw('/approval', { quote, walletAddress: eoa, allowBlinkEvmDirectTransfer: true });
+    expect(approval.data.required).toBe(false);
+    const permit = await postJsonRaw('/permit-params', { quote, walletAddress: eoa, allowBlinkEvmDirectTransfer: true });
+    expect(permit.data.required).toBe(false);
+    const approvalWithoutFlag = await postJsonRaw('/approval', { quote, walletAddress: eoa });
+    expect(approvalWithoutFlag.data.required).toBe(true);
+  });
+
+  // Test 37: a BLINK order is bound to what it was quoted for
+  it('Test 37: BLINK build rejects a payload, the SWIFT refund param and another recipient', async (ctx) => {
+    const quote = await fetchBlinkQuote(baseToSolana(ADDRESSES.evm));
+    if (!quote) return ctx.skip();
+    const params = { swapperAddress: ADDRESSES.evm, destinationAddress: ADDRESSES.solana, signerChainId: CHAIN_IDS.base };
+
+    const withPayload = await buildTransactionRaw(quote, { ...params, customPayload: '0x1234' });
+    expect(withPayload.status).toBe(400);
+    expect(withPayload.data.error).toContain('customPayload is not supported for BLINK');
+
+    const swiftRefund = await buildTransactionRaw(quote, { ...params, swiftRefundAddress: OTHER_EVM_ADDRESS });
+    expect(swiftRefund.status).toBe(400);
+    expect(swiftRefund.data.error).toContain('pass refundAddress');
+
+    const otherRecipient = await buildTransactionRaw(quote, { ...params, destinationAddress: OTHER_SOLANA_ADDRESS });
+    expect(otherRecipient.data.success).toBe(false);
+    expect(otherRecipient.data.error).toContain('bound to recipient');
+
+    const tampered = JSON.parse(JSON.stringify(quote));
+    tampered.blinkQuote.crossChain.orderParams.recipient = OTHER_SOLANA_ADDRESS;
+    const badSignature = await buildTransactionRaw(tampered, { ...params, destinationAddress: OTHER_SOLANA_ADDRESS });
+    expect(badSignature.status).toBe(401);
+  });
+
+  // Test 38: the refund address is fixed when the quote is fetched
+  it('Test 38: BLINK refundAddress must match the one the quote was fetched with', async (ctx) => {
+    const refundAddress = ethers.Wallet.createRandom().address;
+    const quote = await fetchBlinkQuote(baseToSolana(ADDRESSES.evm, { refundAddress }));
+    if (!quote) return ctx.skip();
+    expect(quote.blinkQuote.crossChain.orderParams.refundAddress.toLowerCase()).toBe(refundAddress.toLowerCase());
+
+    const params = { swapperAddress: ADDRESSES.evm, destinationAddress: ADDRESSES.solana, signerChainId: CHAIN_IDS.base };
+
+    const same = await buildTransactionRaw(quote, { ...params, refundAddress });
+    expect(same.data.success).toBe(true);
+
+    const missing = await buildTransactionRaw(quote, params);
+    expect(missing.data.success).toBe(false);
+    expect(missing.data.error).toContain('bound to refund address');
+  });
+
+  // Test 39: Solana - a normal deposit, and a sponsored one that only /submit can relay
+  it('Test 39: Solana USDC -> Base USDC via BLINK, normal and gasless', async (ctx) => {
+    const query = {
+      fromToken: BLINK_TOKENS.usdcSolana,
+      fromChain: 'solana',
+      toToken: BLINK_TOKENS.usdcBase,
+      toChain: 'base',
+      amountIn64: '5000000',
+      destinationAddress: ADDRESSES.evm,
+      swapperAddress: ADDRESSES.solana,
+    };
+    const params = { swapperAddress: ADDRESSES.solana, destinationAddress: ADDRESSES.evm };
+
+    const quote = await fetchBlinkQuote(query);
+    const gaslessQuote = await fetchBlinkQuote({ ...query, gasless: 'true' });
+    if (!quote && !gaslessQuote) return ctx.skip();
+
+    if (quote) {
+      const result = await buildTransaction(quote, params);
+      expect(result.transaction.chainCategory).toBe('svm');
+      expect(result.transaction.quoteType).toBe('BLINK');
+      expect(result.transaction.gasless).toBeUndefined();
+      const tx = VersionedTransaction.deserialize(Buffer.from(result.transaction.transaction, 'base64'));
+      expect(tx.message.staticAccountKeys[0].toBase58()).toBe(ADDRESSES.solana);
+    }
+
+    if (gaslessQuote) {
+      const result = await buildTransaction(gaslessQuote, params);
+      expect(result.transaction.chainCategory).toBe('svm');
+      expect(result.transaction.gasless).toBe(true);
+      expect(result.transaction.submitParams.quoteHash).toBe(gaslessQuote.blinkQuote.crossChain.quoteHash);
+      // Existing clients deserialize builds as versioned transactions - that keeps working
+      const tx = VersionedTransaction.deserialize(Buffer.from(result.transaction.transaction, 'base64'));
+      const signers = tx.message.staticAccountKeys
+        .slice(0, tx.message.header.numRequiredSignatures)
+        .map((key) => key.toBase58());
+      // The Blink sponsor pays the fee; the swapper only co-signs
+      expect(signers[0]).not.toBe(ADDRESSES.solana);
+      expect(signers).toContain(ADDRESSES.solana);
+    }
+  });
+
+  // Test 40: EVM gasless - same { typedData, submitParams } contract as SWIFT gasless
+  it('Test 40: Arbitrum USDC -> Base USDC via gasless BLINK returns Permit2 typed data', async (ctx) => {
+    const quote = await fetchBlinkQuote({
+      fromToken: BLINK_TOKENS.usdcArbitrum,
+      fromChain: 'arbitrum',
+      toToken: BLINK_TOKENS.usdcBase,
+      toChain: 'base',
+      amountIn64: '50000000',
+      gasless: 'true',
+      destinationAddress: ADDRESSES.evm,
+      swapperAddress: ADDRESSES.evm,
+    });
+    if (!quote) return ctx.skip();
+
+    // Gasless BLINK deposits are pulled through Permit2
+    const approval = await postJsonRaw('/approval', { quote, walletAddress: ADDRESSES.evm });
+    expect(approval.data.required).toBe(true);
+    expect(approval.data.spender.toLowerCase()).toBe(sdkAddresses.BLINK_PERMIT2_ADDRESS.toLowerCase());
+    expect(approval.data.approveAmount).toBe(ethers.MaxUint256.toString());
+
+    const permitParams = await postJsonRaw('/permit-params', { quote, walletAddress: ADDRESSES.evm });
+    expect(permitParams.status).toBe(200);
+    // The permit is only needed while Permit2 has no allowance on the token
+    expect(permitParams.data.required).toBe(!approval.data.allowanceEnough);
+
+    const params: Record<string, unknown> = {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.evm,
+      signerChainId: CHAIN_IDS.arbitrum,
+    };
+    if (permitParams.data.required) {
+      expect(permitParams.data.permitParams.value.spender.toLowerCase())
+        .toBe(sdkAddresses.BLINK_PERMIT2_ADDRESS.toLowerCase());
+      expect(permitParams.data.permitParams.value.value).toBe(ethers.MaxUint256.toString());
+      if (!process.env.EVM_KEY) {
+        // Without the wallet key the permit cannot be signed: the build must say what is missing
+        const unbuilt = await buildTransactionRaw(quote, params);
+        expect(unbuilt.data.success).toBe(false);
+        expect(unbuilt.data.error).toContain('Permit2');
+        return;
+      }
+      params.permit = await signPermit(permitParams.data.permitParams, 'arbitrum');
+    }
+
+    const result = await buildTransaction(quote, params);
+    const tx = result.transaction;
+    expect(tx.chainCategory).toBe('evm');
+    expect(tx.gasless).toBe(true);
+    expect(tx.typedData.domain.name).toBe('Permit2');
+    expect(tx.typedData.types.PermitWitnessTransferFrom).toBeDefined();
+    expect(tx.typedData.value.witness.quoteHash).toBe(quote.blinkQuote.crossChain.quoteHash);
+    expect(tx.submitParams.quoteHash).toBe(quote.blinkQuote.crossChain.quoteHash);
+    expect(tx.submitParams.order.owner.toLowerCase()).toBe(ADDRESSES.evm.toLowerCase());
+    // signTypedData-ready: ethers must accept exactly these three arguments
+    expect(() => ethers.TypedDataEncoder.hash(tx.typedData.domain, tx.typedData.types, tx.typedData.value)).not.toThrow();
+  });
+
+  // Test 41: /submit refuses incomplete gasless BLINK objects before calling the relayer
+  it('Test 41: /submit validates gasless BLINK transactions', async () => {
+    const submitParams = { quoteHash: '0x' + '11'.repeat(32), orderParams: { srcChain: 'solana' } };
+
+    const svmNoRelayData = await postJsonRaw('/submit', {
+      transaction: { chainCategory: 'svm', quoteType: 'BLINK', gasless: true, transaction: 'AQ==' },
+      signedTransaction: 'AQ==',
+    });
+    expect(svmNoRelayData.status).toBe(400);
+    expect(svmNoRelayData.data.error).toContain('Unsupported transaction');
+
+    const svmNotGasless = await postJsonRaw('/submit', {
+      transaction: { chainCategory: 'svm', quoteType: 'SWIFT', transaction: 'AQ==' },
+      signedTransaction: 'AQ==',
+    });
+    expect(svmNotGasless.status).toBe(400);
+
+    const svmUnsigned = await postJsonRaw('/submit', {
+      transaction: { chainCategory: 'svm', quoteType: 'BLINK', gasless: true, transaction: 'AQ==', submitParams },
+    });
+    expect(svmUnsigned.status).toBe(400);
+    expect(svmUnsigned.data.error).toContain('signedTransaction');
+
+    const suiUnsigned = await postJsonRaw('/submit', {
+      transaction: { chainCategory: 'sui', quoteType: 'BLINK', gasless: true, transaction: 'AQ==', submitParams },
+    });
+    expect(suiUnsigned.status).toBe(400);
+    expect(suiUnsigned.data.error).toContain('signature');
+
+    const evmNoOrder = await postJsonRaw('/submit', {
+      transaction: {
+        chainCategory: 'evm',
+        quoteType: 'BLINK',
+        gasless: true,
+        typedData: { domain: {}, types: { PermitWitnessTransferFrom: [] }, value: {} },
+        submitParams,
+      },
+      signature: '0xabc',
+    });
+    expect(evmNoOrder.status).toBe(400);
+    expect(evmNoOrder.data.error).toContain('submitParams');
+  });
+
+  // Test 42: Sui source
+  it('Test 42: Sui USDC -> Solana USDC via BLINK builds a deposit', async (ctx) => {
+    const quote = await fetchBlinkQuote({
+      fromToken: BLINK_TOKENS.usdcSui,
+      fromChain: 'sui',
+      toToken: BLINK_TOKENS.usdcSolana,
+      toChain: 'solana',
+      amountIn64: '3000000',
+      destinationAddress: ADDRESSES.solana,
+      swapperAddress: ADDRESSES.sui,
+    });
+    if (!quote) return ctx.skip();
+
+    const result = await buildTransaction(quote, {
+      swapperAddress: ADDRESSES.sui,
+      destinationAddress: ADDRESSES.solana,
+    });
+    expect(result.transaction.chainCategory).toBe('sui');
+    expect(result.transaction.quoteType).toBe('BLINK');
+    expect(result.transaction.gasless).toBeUndefined();
+    expect(result.transaction.transaction.length).toBeGreaterThan(0);
+  });
+});
+
+describe('Approval endpoint and refundAddress for existing quote types', () => {
+  const swiftRoute = {
+    fromToken: BLINK_TOKENS.usdcBase,
+    fromChain: 'base',
+    toToken: BLINK_TOKENS.usdcSolana,
+    toChain: 'solana',
+    amountIn64: '5000000',
+    slippageBps: 'auto' as const,
+  };
+
+  // Test 43: one answer for every quote type - the forwarder for the classic routes
+  it('Test 43: /approval names the forwarder for SWIFT and nothing for native or non-EVM inputs', async () => {
+    const swift = await fetchQuote({ ...swiftRoute, swift: true });
+    expect(swift.type).toBe('SWIFT');
+    const approval = await postJsonRaw('/approval', { quote: swift, walletAddress: ADDRESSES.evm });
+    expect(approval.status).toBe(200);
+    if (!swift.gasless) {
+      expect(approval.data.required).toBe(true);
+      expect(approval.data.spender.toLowerCase()).toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
+      expect(approval.data.amount).toBe(String(swift.effectiveAmountIn64));
+      expect(approval.data.transactions.length === 0).toBe(approval.data.allowanceEnough);
+    }
+
+    const native = await fetchQuote({
+      ...swiftRoute,
+      fromToken: '0x0000000000000000000000000000000000000000',
+      amountIn64: '5000000000000000',
+      swift: true,
+    });
+    const nativeApproval = await postJsonRaw('/approval', { quote: native, walletAddress: ADDRESSES.evm });
+    expect(nativeApproval.data).toEqual({ success: true, required: false });
+
+    const fromSolana = await fetchQuote({
+      fromToken: BLINK_TOKENS.usdcSolana,
+      fromChain: 'solana',
+      toToken: BLINK_TOKENS.usdcBase,
+      toChain: 'base',
+      amountIn64: '5000000',
+      swift: true,
+    });
+    const solanaApproval = await postJsonRaw('/approval', { quote: fromSolana, walletAddress: ADDRESSES.solana });
+    expect(solanaApproval.data).toEqual({ success: true, required: false });
+
+    const missingWallet = await postJsonRaw('/approval', { quote: swift });
+    expect(missingWallet.status).toBe(400);
+    const tampered = await postJsonRaw('/approval', { quote: { ...swift, expectedAmountOut: 1 }, walletAddress: ADDRESSES.evm });
+    expect(tampered.status).toBe(401);
+  });
+
+  // Test 44: refundAddress is the new name of swiftRefundAddress and knows every quote type
+  it('Test 44: refundAddress follows the quote type rules', async () => {
+    const swift = await fetchQuote({ ...swiftRoute, swift: true });
+    expect(swift.type).toBe('SWIFT');
+    const params = {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+    };
+
+    const swiftResult = await buildTransactionRaw(swift, { ...params, refundAddress: OTHER_EVM_ADDRESS });
+    if (swift.gasless) {
+      expect(swiftResult.status).toBe(400);
+      expect(swiftResult.data.error).toContain('must equal swapperAddress');
+    } else {
+      expect(swiftResult.data.success).toBe(true);
+    }
+
+    // The two spellings must agree when both are sent
+    const conflicting = await buildTransactionRaw(swift, {
+      ...params,
+      refundAddress: OTHER_EVM_ADDRESS,
+      swiftRefundAddress: ADDRESSES.evm,
+    });
+    expect(conflicting.status).toBe(400);
+    expect(conflicting.data.error).toContain('do not match');
+
+    // MCTP refunds to the destination wallet and nowhere else
+    const mctp = await fetchQuote({ ...swiftRoute, mctp: true });
+    expect(mctp.type).toBe('MCTP');
+    const mctpOther = await buildTransactionRaw(mctp, { ...params, refundAddress: OTHER_EVM_ADDRESS });
+    expect(mctpOther.status).toBe(400);
+    expect(mctpOther.data.error).toContain('can only refund to the destination address');
+    const mctpDestination = await buildTransactionRaw(mctp, { ...params, refundAddress: ADDRESSES.solana });
+    expect(mctpDestination.data.success).toBe(true);
   });
 });

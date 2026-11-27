@@ -15,6 +15,8 @@ const evmRpcUrls: Record<number, string> = {
   146: process.env.SONIC_RPC_URL || 'https://rpc.soniclabs.com',
   999: process.env.HYPEREVM_RPC_URL || 'https://rpc.hyperliquid.xyz/evm',
   143: process.env.MONAD_RPC_URL || 'https://rpc.monad.xyz',
+  99901: process.env.ELYSIUM_RPC_URL || 'https://rpc.elysium.kinetiq.xyz',
+  4663: process.env.ROBINHOOD_RPC_URL || 'https://rpc-robinhood.blockmachine.io',
 };
 
 // Load configuration from environment variables
@@ -34,6 +36,8 @@ const config: ServerConfig = {
       ? undefined
       : 'https://fullnode.mainnet.sui.io:443'),
   evmRpcUrls,
+  // BLINK quotes are served to clients that ask for them unless switched off
+  blinkEnabled: process.env.BLINK_ENABLED !== 'false',
 };
 
 // Validate required config

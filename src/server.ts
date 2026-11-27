@@ -3,10 +3,12 @@ import { Connection } from '@solana/web3.js';
 import { SuiGrpcClient } from '@mysten/sui/grpc';
 import { SuiJsonRpcClient } from '@mysten/sui/jsonRpc';
 import { JsonRpcProvider, ZeroAddress } from 'ethers';
-import {fetchQuote, fetchTokenList, fetchAllTokenList, submitSwiftEvmSwap, submitHyperCoreWithdraw, type Quote, type QuoteParams, type QuoteOptions, type ChainName, type TokenStandard, type SwiftEvmGasLessParams, type HyperCoreWithdrawCircleTypedData, addresses} from '@mayanfinance/swap-sdk';
+import {fetchQuote, fetchTokenList, fetchAllTokenList, submitSwiftEvmSwap, submitHyperCoreWithdraw, submitBlinkGaslessOrder, hasBlinkQuoteHash, getQuoteRefundAddress, getEvmChainIdByName, type Quote, type QuoteParams, type QuoteOptions, type ChainName, type TokenStandard, type SwiftEvmGasLessParams, type HyperCoreWithdrawCircleTypedData, type BlinkGaslessOrderRequest, addresses} from '@mayanfinance/swap-sdk';
 import { verifyQuoteSignature } from './utils/signature';
 import { buildTransaction, type BuilderConnections } from './builders';
 import { getPermitParams, getHyperCorePermitParams } from './utils/hypercore';
+import { getApproval, getBlinkPermitParams } from './utils/approval';
+import { createEvmProviderResolver } from './utils/evmProvider';
 import { metricsMiddleware, getMetrics } from './middleware/apiKey';
 import type {
   SignedQuote,
@@ -19,6 +21,10 @@ import type {
   BuildSuiTxParams,
   PermitParamsRequest,
   PermitParamsResponse,
+  ApprovalRequest,
+  ApprovalResponse,
+  SwiftGaslessSubmitParams,
+  BlinkGaslessSubmitParams,
   HyperCorePermitParamsRequest,
   HyperCorePermitParamsResponse,
   FetchQuoteRequest,
@@ -36,6 +42,10 @@ const ERROR_CODES = {
   INVALID_SIGNATURE: 'INVALID_SIGNATURE',
   BUILD_FAILED: 'BUILD_FAILED',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
+  RATE_LIMITED: 'RATE_LIMITED',
+  SUBMIT_FAILED: 'SUBMIT_FAILED',
+  QUOTE_INCOMPLETE: 'QUOTE_INCOMPLETE',
+  PAYLOAD_NOT_SUPPORTED: 'PAYLOAD_NOT_SUPPORTED',
 } as const;
 
 /**
@@ -83,21 +93,25 @@ export function createServer(config: ServerConfig) {
   // Initialize connections. For Sui, prefer gRPC (Mysten is deprecating
   // JSON-RPC); the v2 JSON-RPC client is kept as a fallback so deployments
   // that only configure SUI_RPC_URL keep working unchanged.
+  // EVM providers are pinned to their chain, so the SDK's per-build network
+  // check costs no RPC call
+  const resolveEvmProvider = createEvmProviderResolver(config.evmRpcUrls);
+
   const connections: BuilderConnections = {
     solana: new Connection(config.solanaRpcUrl, 'confirmed'),
     fogo: new Connection(config.fogoRpcUrl, 'confirmed'),
     sui: config.suiGrpcUrl
       ? new SuiGrpcClient({ network: 'mainnet', baseUrl: config.suiGrpcUrl })
       : new SuiJsonRpcClient({ network: 'mainnet', url: config.suiRpcUrl }),
+    evm: resolveEvmProvider,
   };
 
-  // Get EVM provider by chain ID
+  // Get EVM provider by chain ID, for endpoints that always read the chain
   const getEvmProvider = (chainId: number): JsonRpcProvider => {
-    const rpcUrl = config.evmRpcUrls[chainId];
-    if (!rpcUrl) {
+    if (!config.evmRpcUrls[chainId]) {
       throw new Error(`No RPC URL configured for chain ID ${chainId}`);
     }
-    return new JsonRpcProvider(rpcUrl);
+    return resolveEvmProvider(chainId);
   };
 
   // Health check
@@ -222,6 +236,9 @@ export function createServer(config: ServerConfig) {
       gasDrop: query.gasDrop !== undefined ? Number(query.gasDrop) : undefined,
       referrer: query.referrer as string | undefined,
       referrerBps: query.referrerBps !== undefined ? Number(query.referrerBps) : undefined,
+      destinationAddress: query.destinationAddress as string | undefined,
+      swapperAddress: query.swapperAddress as string | undefined,
+      refundAddress: query.refundAddress as string | undefined,
       wormhole: query.wormhole !== undefined ? query.wormhole === 'true' : undefined,
       swift: query.swift !== undefined ? query.swift === 'true' : undefined,
       mctp: query.mctp !== undefined ? query.mctp === 'true' : undefined,
@@ -233,6 +250,7 @@ export function createServer(config: ServerConfig) {
       guaranteedOutput: query.guaranteedOutput !== undefined ? query.guaranteedOutput === 'true' : undefined,
       payload: query.payload as string | undefined,
       monoChain: query.monoChain !== undefined ? query.monoChain === 'true' : undefined,
+      blink: query.blink !== undefined ? query.blink === 'true' : undefined,
       memoHex: query.memoHex as string | undefined,
       mpsDeposit: query.mpsDeposit !== undefined ? query.mpsDeposit === 'true' : undefined,
       mpsUserId: query.mpsUserId as string | undefined,
@@ -283,6 +301,9 @@ export function createServer(config: ServerConfig) {
       if (body.gasDrop !== undefined) quoteParams.gasDrop = body.gasDrop;
       if (body.referrer) quoteParams.referrer = body.referrer;
       if (body.referrerBps !== undefined) quoteParams.referrerBps = body.referrerBps;
+      if (body.destinationAddress) quoteParams.destinationAddress = body.destinationAddress;
+      if (body.swapperAddress) quoteParams.swapperAddress = body.swapperAddress;
+      if (body.refundAddress) quoteParams.refundAddress = body.refundAddress;
 
       // Build QuoteOptions from flat request
       const quoteOptions: QuoteOptions = {
@@ -299,6 +320,8 @@ export function createServer(config: ServerConfig) {
       if (body.guaranteedOutput !== undefined) quoteOptions.guaranteedOutput = body.guaranteedOutput;
       if (body.payload) quoteOptions.payload = body.payload;
       if (body.monoChain !== undefined) quoteOptions.monoChain = body.monoChain;
+      // BLINK is offered by default, as in the SDK
+      quoteOptions.blink = body.blink !== false && config.blinkEnabled !== false;
       if (body.memoHex) quoteOptions.memoHex = body.memoHex;
       if (body.mpsDeposit !== undefined) quoteOptions.mpsDeposit = body.mpsDeposit;
       if (body.mpsUserId) quoteOptions.mpsUserId = body.mpsUserId;
@@ -319,8 +342,22 @@ export function createServer(config: ServerConfig) {
         };
       }
 
-      // Fetch quotes
-      const quotes = await fetchQuote(quoteParams, quoteOptions);
+      // Fetch quotes. A BLINK quote fetched without destinationAddress and
+      // swapperAddress carries no order: it is returned as is, for clients that
+      // show prices before the wallets are known, and /build refuses it.
+      const fetched = await fetchQuote(quoteParams, quoteOptions);
+
+      // Which routes can serve a request is the price API's call. A BLINK
+      // order carries no payload or memo though, so a BLINK quote returned
+      // for a request that has one is of no use to the client.
+      const quotes = carriesPayload(body) ? fetched.filter((quote) => quote.type !== 'BLINK') : fetched;
+      if (quotes.length === 0 && fetched.length > 0) {
+        return res.status(400).json({
+          success: false,
+          error: 'A payload or memo is not supported on this route right now: the only route available is BLINK, and a BLINK order cannot carry one',
+          code: ERROR_CODES.PAYLOAD_NOT_SUPPORTED,
+        });
+      }
 
       return res.json({
         success: true,
@@ -377,6 +414,25 @@ export function createServer(config: ServerConfig) {
         });
       }
 
+      // The operator switch also stops BLINK quotes fetched earlier or elsewhere
+      if (quote.type === 'BLINK' && config.blinkEnabled === false) {
+        return res.status(400).json({
+          success: false,
+          error: 'BLINK quotes are disabled on this server — fetch a new quote',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      // A quote fetched to show a price is not always one that can be built
+      const incompleteError = incompleteBlinkQuoteError(quote);
+      if (incompleteError) {
+        return res.status(400).json({
+          success: false,
+          error: incompleteError,
+          code: ERROR_CODES.QUOTE_INCOMPLETE,
+        });
+      }
+
       // Validate that params match the chain category
       const paramsError = validateParamsForChain(quote, body.params);
       if (paramsError) {
@@ -400,8 +456,21 @@ export function createServer(config: ServerConfig) {
         transaction: serializeBigInts(transaction) as typeof transaction,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('Build transaction error:', error);
+      // Upstream APIs reject with a plain { code, message } body. Blink's
+      // keyless budget is per IP, and it answers gRPC code 8 when it is spent:
+      // that is a retry-later, not a failed build.
+      const upstream = error instanceof Error ? undefined : error as { code?: unknown; message?: unknown } | null;
+      if (upstream?.code === 8) {
+        return res.status(429).json({
+          success: false,
+          error: typeof upstream.message === 'string' ? upstream.message : 'Rate limited upstream, retry shortly',
+          code: ERROR_CODES.RATE_LIMITED,
+        });
+      }
+      const message = error instanceof Error
+        ? error.message
+        : typeof upstream?.message === 'string' ? upstream.message : 'Unknown error';
       return res.status(500).json({
         success: false,
         error: message,
@@ -411,10 +480,12 @@ export function createServer(config: ServerConfig) {
   });
 
   // Submit endpoint: relay a signed gasless build result to the Mayan relayer.
-  // Accepts the gasless transaction object from POST /build, unchanged, plus the
-  // user's EIP-712 signature over its typedData. The order kind (SWIFT gasless
-  // order vs HyperCore withdraw) is detected internally from typedData.types -
-  // clients use the exact same flow for both and get back an orderId.
+  // Accepts the gasless transaction object from POST /build, unchanged, plus
+  // what the user signed: the EIP-712 signature over its typedData (EVM), the
+  // transaction signature (Sui) or the signed transaction (Solana). The order
+  // kind (SWIFT gasless order, HyperCore withdraw, BLINK gasless order) is
+  // detected internally - clients use the exact same flow for all of them and
+  // get back an orderId.
   app.post('/submit', async (req: Request, res: Response<SubmitTransactionResponse | ErrorResponse>) => {
     try {
       const body = req.body as SubmitTransactionRequest;
@@ -427,6 +498,53 @@ export function createServer(config: ServerConfig) {
         });
       }
 
+      const transaction = body.transaction;
+      const apiKey = req.headers['x-api-key'] as string | undefined;
+
+      // Gasless BLINK order from Solana or Sui: the user signs the sponsored
+      // transaction itself rather than typed data
+      if (transaction.chainCategory === 'svm' || transaction.chainCategory === 'sui') {
+        const submitParams = transaction.submitParams;
+        if (!transaction.gasless || !transaction.transaction || !submitParams?.quoteHash || !submitParams.orderParams) {
+          return res.status(400).json({
+            success: false,
+            error: 'Unsupported transaction: expected a gasless transaction object from POST /build, echoed unchanged',
+            code: ERROR_CODES.INVALID_REQUEST,
+          });
+        }
+
+        let signed: { svm: { txBase64: string } } | { sui: { txBase64: string; signature: string } };
+        if (transaction.chainCategory === 'svm') {
+          if (!body.signedTransaction) {
+            return res.status(400).json({
+              success: false,
+              error: 'Missing required field: signedTransaction (transaction.transaction signed by the swapper, base64)',
+              code: ERROR_CODES.INVALID_REQUEST,
+            });
+          }
+          signed = { svm: { txBase64: body.signedTransaction } };
+        } else {
+          if (!body.signature) {
+            return res.status(400).json({
+              success: false,
+              error: 'Missing required field: signature',
+              code: ERROR_CODES.INVALID_REQUEST,
+            });
+          }
+          signed = { sui: { txBase64: transaction.transaction, signature: body.signature } };
+        }
+
+        const submission = await submitBlinkGaslessOrder(
+          { quoteHash: submitParams.quoteHash, orderParams: submitParams.orderParams, ...signed },
+          apiKey
+        );
+        const failure = blinkSubmissionFailure(submission);
+        if (failure) {
+          return res.status(400).json({ success: false, error: failure, code: ERROR_CODES.SUBMIT_FAILED });
+        }
+        return res.json({ success: true, orderId: blinkOrderId(submitParams.quoteHash) });
+      }
+
       if (!body.signature) {
         return res.status(400).json({
           success: false,
@@ -435,7 +553,6 @@ export function createServer(config: ServerConfig) {
         });
       }
 
-      const transaction = body.transaction;
       const typedData = transaction.typedData;
       if (!typedData?.domain || !typedData?.types || !typedData?.value) {
         return res.status(400).json({
@@ -444,8 +561,6 @@ export function createServer(config: ServerConfig) {
           code: ERROR_CODES.INVALID_REQUEST,
         });
       }
-
-      const apiKey = req.headers['x-api-key'] as string | undefined;
 
       // HyperCore withdraw: relayer needs the signed Hyperliquid action
       if (typedData.types['HyperliquidTransaction:SendToEvmWithData']) {
@@ -459,7 +574,7 @@ export function createServer(config: ServerConfig) {
 
       // SWIFT gasless order: relayer needs the full gasless params
       if (typedData.types['CreateOrder']) {
-        const submitParams = transaction.submitParams;
+        const submitParams = transaction.submitParams as SwiftGaslessSubmitParams | undefined;
         if (!submitParams?.orderHash || !submitParams.orderParams || !submitParams.swiftVersion) {
           return res.status(400).json({
             success: false,
@@ -483,6 +598,38 @@ export function createServer(config: ServerConfig) {
 
         await submitSwiftEvmSwap(gaslessParams, body.signature, apiKey);
         return res.json({ success: true, orderId: submitParams.orderHash });
+      }
+
+      // BLINK gasless order: the signature is a Permit2 transfer bound to the
+      // quote hash, relayed with the order it was built for
+      if (typedData.types['PermitWitnessTransferFrom']) {
+        const submitParams = transaction.submitParams as BlinkGaslessSubmitParams | undefined;
+        const order = submitParams?.order;
+        if (!submitParams?.quoteHash || !submitParams.orderParams || !order?.owner || !order.permit2Nonce || !order.deadline) {
+          return res.status(400).json({
+            success: false,
+            error: 'Missing or incomplete transaction.submitParams - echo the transaction object from POST /build unchanged',
+            code: ERROR_CODES.INVALID_REQUEST,
+          });
+        }
+
+        const request: BlinkGaslessOrderRequest = {
+          quoteHash: submitParams.quoteHash,
+          orderParams: submitParams.orderParams,
+          evm: {
+            owner: order.owner,
+            permit2Nonce: order.permit2Nonce,
+            deadline: order.deadline,
+            signature: body.signature,
+            ...(order.permitSignature ? { permitSignature: order.permitSignature } : {}),
+          },
+        };
+        const submission = await submitBlinkGaslessOrder(request, apiKey);
+        const failure = blinkSubmissionFailure(submission);
+        if (failure) {
+          return res.status(400).json({ success: false, error: failure, code: ERROR_CODES.SUBMIT_FAILED });
+        }
+        return res.json({ success: true, orderId: blinkOrderId(submitParams.quoteHash) });
       }
 
       return res.status(400).json({
@@ -553,6 +700,26 @@ export function createServer(config: ServerConfig) {
       // Default deadline to 1 hour from now
       const deadline = body.deadline || String(Math.floor(Date.now() / 1000) + 3600);
 
+      // BLINK deposits are not pulled by the forwarder: the SDK picks the
+      // spender (Blink's router, or Permit2 for gasless orders)
+      if (quote.type === 'BLINK') {
+        const incompleteError = incompleteBlinkQuoteError(quote);
+        if (incompleteError) {
+          return res.status(400).json({
+            success: false,
+            error: incompleteError,
+            code: ERROR_CODES.QUOTE_INCOMPLETE,
+          });
+        }
+        return res.json(await getBlinkPermitParams(
+          quote as Quote,
+          body.walletAddress,
+          deadline,
+          provider,
+          body.allowBlinkEvmDirectTransfer === true
+        ));
+      }
+
       // Get permit params
       const permitParams = await getPermitParams(
         quote as Quote,
@@ -569,6 +736,76 @@ export function createServer(config: ServerConfig) {
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       console.error('Permit params error:', error);
+      return res.status(500).json({
+        success: false,
+        error: message,
+        code: ERROR_CODES.BUILD_FAILED,
+      });
+    }
+  });
+
+  // Approval endpoint: what the wallet must approve before swapping the quote.
+  // The contract that pulls the input token depends on the route (Mayan
+  // forwarder, gasless Swift contract, Blink escrow/router, Permit2), so
+  // clients ask here instead of assuming the forwarder.
+  app.post('/approval', async (req: Request, res: Response<ApprovalResponse | ErrorResponse>) => {
+    try {
+      const body = req.body as ApprovalRequest;
+
+      if (!body.quote) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required field: quote',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      if (!body.walletAddress) {
+        return res.status(400).json({
+          success: false,
+          error: 'Missing required field: walletAddress',
+          code: ERROR_CODES.INVALID_REQUEST,
+        });
+      }
+
+      const quote = body.quote;
+
+      if (!verifyQuoteSignature(quote, config.expectedSignerAddress)) {
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid signature for quote',
+          code: ERROR_CODES.INVALID_SIGNATURE,
+        });
+      }
+
+      // Only ERC20 inputs on EVM chains spend an allowance
+      if (
+        getChainCategory(quote.fromChain) !== 'evm' ||
+        quote.fromChain === 'hypercore' ||
+        quote.fromToken.contract?.toLowerCase() === ZeroAddress
+      ) {
+        return res.json({ success: true, required: false });
+      }
+
+      const incompleteError = incompleteBlinkQuoteError(quote);
+      if (incompleteError) {
+        return res.status(400).json({
+          success: false,
+          error: incompleteError,
+          code: ERROR_CODES.QUOTE_INCOMPLETE,
+        });
+      }
+
+      const provider = getEvmProvider(getEvmChainIdByName(quote.fromChain));
+      return res.json(await getApproval(
+        quote as Quote,
+        body.walletAddress,
+        provider,
+        body.allowBlinkEvmDirectTransfer === true
+      ));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
+      console.error('Approval error:', error);
       return res.status(500).json({
         success: false,
         error: message,
@@ -711,10 +948,18 @@ function validateParamsForChain(
     }
   }
 
+  // A BLINK order carries no payload; building one anyway would silently drop it
+  if (quote.type === 'BLINK' && params.customPayload) {
+    return 'customPayload is not supported for BLINK quotes';
+  }
+
   const swiftRefundAddress = (params as BuildEvmTxParams | BuildSvmTxParams).swiftRefundAddress;
   if (swiftRefundAddress) {
     if (chainCategory === 'sui') {
       return 'swiftRefundAddress is not supported for swaps from Sui';
+    }
+    if (quote.type === 'BLINK') {
+      return 'swiftRefundAddress is only supported for SWIFT quotes — for BLINK quotes pass refundAddress, with the same value the quote was fetched with';
     }
     if (quote.type !== 'SWIFT') {
       return `swiftRefundAddress is only supported for SWIFT quotes (this quote is ${quote.type}); other quote types always refund to the swapper wallet`;
@@ -729,6 +974,59 @@ function validateParamsForChain(
     }
   }
 
+  const refundAddress = params.refundAddress;
+  if (refundAddress) {
+    // The SDK knows which wallet each quote type can refund to, and rejects a
+    // refundAddress that disagrees with swiftRefundAddress
+    try {
+      getQuoteRefundAddress(quote, params.swapperAddress, params.destinationAddress, {
+        refundAddress,
+        swiftRefundAddress,
+      });
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Invalid refundAddress';
+    }
+    if (quote.type === 'SWIFT' && chainCategory === 'sui') {
+      return 'refundAddress is not supported for SWIFT swaps from Sui';
+    }
+    if (quote.type === 'SWIFT' && chainCategory === 'evm' && quote.fromChain !== 'hypercore' && quote.gasless) {
+      if (refundAddress.toLowerCase() !== params.swapperAddress?.toLowerCase()) {
+        return 'refundAddress must equal swapperAddress for gasless SWIFT orders — fetch the quote with gasless: false to use a custom refund address';
+      }
+    }
+  }
+
+  return null;
+}
+
+// A BLINK order is bound to its recipient and to the wallet that signs the swap
+// when the quote is issued. A quote fetched without them carries no order: it
+// shows a price but cannot be built. Fetching the quote again with the
+// addresses is up to the client.
+function incompleteBlinkQuoteError(quote: SignedQuote): string | null {
+  if (quote.type !== 'BLINK' || hasBlinkQuoteHash(quote)) {
+    return null;
+  }
+  return 'Incomplete BLINK quote: it was fetched without destinationAddress and swapperAddress, so it carries no order and cannot be built. Fetch the quote again with destinationAddress and swapperAddress (the wallet that signs the swap) and build that one.';
+}
+
+// What a quote request can ask the swap to carry, none of which a BLINK order can
+function carriesPayload(body: FetchQuoteRequest): boolean {
+  return Boolean(body.payload || body.memoHex || body.solanaBridgeOptions?.customPayload);
+}
+
+// The id a BLINK order is tracked by on the Mayan explorer
+function blinkOrderId(quoteHash: string): string {
+  return `BLINK_${quoteHash}`;
+}
+
+// A gasless order is accepted once per quote. Submitting one that already
+// failed is answered with a 2xx carrying the failed status, which the SDK does
+// not treat as an error, so the status is checked here.
+function blinkSubmissionFailure(submission: { status: string; error?: string }): string | null {
+  if (submission.error || /fail|reject/i.test(submission.status)) {
+    return `BLINK gasless order failed${submission.error ? `: ${submission.error}` : ''} — fetch a new quote and build again`;
+  }
   return null;
 }
 
@@ -830,6 +1128,7 @@ export function startServer(config: ServerConfig) {
     console.log(`   All tokens endpoint: GET http://localhost:${config.port}/tokens/all`);
     console.log(`   Build endpoint: POST http://localhost:${config.port}/build`);
     console.log(`   Submit endpoint: POST http://localhost:${config.port}/submit`);
+    console.log(`   Approval endpoint: POST http://localhost:${config.port}/approval`);
   });
 
   // Start metrics server on separate port

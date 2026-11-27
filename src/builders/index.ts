@@ -11,11 +11,16 @@ import {
 import { buildEvmTransaction } from './evm';
 import { buildSvmTransaction } from './svm';
 import { buildSuiTransaction } from './sui';
+import type { EvmProviderResolver } from '../utils/evmProvider';
 
 export interface BuilderConnections {
   solana: Connection;
   fogo: Connection;
   sui: ClientWithCoreApi;
+  // JSON-RPC provider of an EVM chain by chain ID. The SDK requires one for
+  // every on-chain EVM build; when omitted, only builds that never read the
+  // chain succeed.
+  evm?: EvmProviderResolver;
 }
 
 /**
@@ -31,7 +36,7 @@ export async function buildTransaction(
 
   switch (chainCategory) {
     case 'evm':
-      return buildEvmTransaction(quote, params as BuildEvmTxParams, apiKey);
+      return buildEvmTransaction(quote, params as BuildEvmTxParams, apiKey, connections.evm);
 
     case 'svm':
       const svmConnection = quote.fromChain === 'fogo' 

@@ -4,7 +4,7 @@
     "": {
       "name": "tx-builder",
       "dependencies": {
-        "@mayanfinance/swap-sdk": "^15.2.0",
+        "@mayanfinance/swap-sdk": "^16.1.0",
         "@mysten/sui": "^2.17.0",
         "@solana/spl-token": "^0.4.14",
         "@solana/web3.js": "^1.98.0",
@@ -94,7 +94,7 @@
 
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.5.5", "", {}, "sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og=="],
 
-    "@mayanfinance/swap-sdk": ["@mayanfinance/swap-sdk@15.2.0", "", { "dependencies": { "@mysten/sui": "^2.17.0", "@noble/hashes": "1.8.0", "@solana/buffer-layout": "^4 || ^3", "@solana/web3.js": "^1.87.6", "bs58": "^6.0.0", "cross-fetch": "^3.1.5", "ethers": "^6", "js-sha3": "^0.8.0" } }, "sha512-yUU29IqqnTSVq0fJ4vkfkvk/i6hrauK2zRBKhWYDnayKRf4E63bab0bbDipEGrCi+IMbvl7wEEDlc0gOa3X2Xw=="],
+    "@mayanfinance/swap-sdk": ["@mayanfinance/swap-sdk@16.1.0", "", { "dependencies": { "@mysten/sui": "^2.17.0", "@noble/hashes": "1.8.0", "@solana/buffer-layout": "^4 || ^3", "@solana/web3.js": "^1.87.6", "bs58": "^6.0.0", "cross-fetch": "^3.1.5", "ethers": "^6", "js-sha3": "^0.8.0" } }, "sha512-McihnAtdhZbkieyQG6a7m14qaUAIxzPF2xy2C3zUePMirV+LfXdQ9dH451Oq0J+3n8VScjrBJXD7Rfs+h5p/1Q=="],
 
     "@mysten/bcs": ["@mysten/bcs@2.1.0", "", { "dependencies": { "@mysten/utils": "^0.4.0", "@scure/base": "^2.2.0" } }, "sha512-rIR/cDAqDfBDxmYEZXppN/on8gmh1OW0dYi/Bk2kMBZcYMTaBaEtEX1VR6g7HicVxuMbFAIP0/SQkdH7J9Y5dQ=="],
 

@@ -9,6 +9,8 @@ import {
 } from '@solana/web3.js';
 import {
   createSwapFromSolanaInstructions,
+  getBlinkGaslessFromSolanaTransaction,
+  getQuoteRefundAddress,
   type Quote,
 } from '@mayanfinance/swap-sdk';
 import type { BuildSvmTxParams, SvmTransactionResult, SerializedInstruction } from '../types';
@@ -32,10 +34,42 @@ export async function buildSvmTransaction(
     forceSkipCctpInstructions,
     separateSwapTx,
     skipProxyMayanInstructions,
+    refundAddress,
     swiftRefundAddress,
   } = params;
 
   const payload = customPayload ? hexToBuffer(customPayload) : undefined;
+
+  // Gasless BLINK: the fee payer is the Blink sponsor, so the client cannot
+  // broadcast this transaction. It signs as the swapper and POST /submit relays it.
+  if (quote.type === 'BLINK' && quote.gasless) {
+    if (payload) {
+      throw new Error('Custom payload is not supported for BLINK');
+    }
+    const blink = await getBlinkGaslessFromSolanaTransaction(
+      quote,
+      swapperAddress,
+      destinationAddress,
+      referrerAddresses,
+      connection,
+      getQuoteRefundAddress(quote, swapperAddress, destinationAddress, { refundAddress, swiftRefundAddress })
+    );
+
+    return {
+      chainCategory: 'svm',
+      quoteType: quote.type,
+      gasless: true,
+      // Unsigned: the sponsor's signature slot is filled in by Blink
+      transaction: blink.transaction
+        .serialize({ requireAllSignatures: false, verifySignatures: false })
+        .toString('base64'),
+      // Opaque to clients - echoed back to /submit unchanged
+      submitParams: {
+        quoteHash: blink.quoteHash,
+        orderParams: blink.orderParams,
+      },
+    };
+  }
 
   const result = await createSwapFromSolanaInstructions(
     quote,
@@ -50,6 +84,7 @@ export async function buildSvmTransaction(
       separateSwapTx,
       skipProxyMayanInstructions,
       apiKey,
+      refundAddress,
       swiftRefundAddress,
     }
   );

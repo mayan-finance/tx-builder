@@ -11,7 +11,7 @@ A RESTful API service that generates unsigned transactions for cross-chain swaps
 ## Features
 
 - **Multi-chain Support**: Build transactions for Solana, Sui, and 10+ EVM chains
-- **Multiple Bridge Protocols**: SWIFT, MCTP, Fast MCTP, Wormhole, and more
+- **Multiple Bridge Protocols**: SWIFT, MCTP, Fast MCTP, Wormhole, BLINK, and more
 - **Quote Fetching**: Get competitive quotes with automatic route optimization
 - **Token Discovery**: Fetch the Mayan token list per chain or across every chain
 - **Permit Support**: EIP-2612 permit signatures for gasless token approvals
@@ -23,9 +23,11 @@ A RESTful API service that generates unsigned transactions for cross-chain swaps
 
 | Chain Category | Networks |
 |---------------|----------|
-| **EVM** | Ethereum, Base, Arbitrum, Optimism, Polygon, Avalanche, BSC, Linea, Unichain, Sonic, HyperEVM, Monad |
+| **EVM** | Ethereum, Base, Arbitrum, Optimism, Polygon, Avalanche, BSC, Linea, Unichain, Sonic, HyperEVM, Monad, Elysium\*, Robinhood\* |
 | **SVM** | Solana, Fogo |
 | **Sui** | Sui |
+
+\* Reachable through [BLINK quotes](#blink-quotes) only.
 
 ## Prerequisites
 
@@ -68,6 +70,10 @@ cp .env.example .env
 | `AVALANCHE_RPC_URL` | Avalanche RPC endpoint | Public RPC |
 | `BSC_RPC_URL` | BSC RPC endpoint | Public RPC |
 | `OPTIMISM_RPC_URL` | Optimism RPC endpoint | Public RPC |
+| `UNICHAIN_RPC_URL`, `LINEA_RPC_URL`, `SONIC_RPC_URL`, `HYPEREVM_RPC_URL`, `MONAD_RPC_URL`, `ELYSIUM_RPC_URL`, `ROBINHOOD_RPC_URL` | RPC endpoints of the other EVM chains | Public RPC |
+| `BLINK_ENABLED` | Set to `false` to stop offering and building [BLINK quotes](#blink-quotes) | `true` |
+
+The EVM RPC endpoints are read by `POST /permit-params` and `POST /approval`, and by `POST /build` for BLINK quotes only (gasless orders, and deposits built with `allowBlinkEvmDirectTransfer`). Building any other quote type makes no EVM RPC call.
 
 ## Running the Server
 
@@ -342,6 +348,10 @@ GET /quote?fromToken=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913&fromChain=base&t
 | `referrer` | string | No | Referrer address |
 | `referrerBps` | number | No | Referrer fee in basis points |
 | `guaranteedOutput` | boolean | No | Guaranteed-output quote mode (defaults to `true` in the SDK) |
+| `blink` | boolean | No | [BLINK quotes](#blink-quotes) are offered by default; send `false` to leave them out |
+| `destinationAddress` | string | No | Recipient on the destination chain. Together with `swapperAddress` it turns a BLINK price preview into a quote that can be built |
+| `swapperAddress` | string | No | Wallet that signs the swap on the source chain |
+| `refundAddress` | string | No | Source-chain wallet that receives refunds (defaults to `swapperAddress`). A BLINK order is bound to it — see [`refundAddress`](#refundaddress-custom-refund-address) |
 | `mpsDeposit` | boolean | No | Request a Mayan Payment Service deposit address quote — the returned quote carries `mpsDepositAddress` and users simply send tokens there instead of signing a swap transaction |
 | `mpsUserId` | string | No | Mayan Payment Service user id, forwarded with `mpsDeposit` quotes |
 
@@ -510,15 +520,19 @@ Builds an unsigned transaction from a signed quote.
 |-------|------|-------------|
 | `referrerAddresses` | object | Single referrer wallet per network type (`{ "evm": "0x..", "solana": "..", "sui": ".." }`), or — when the quote was fetched with the `referrers` option — the same multi-referrer object |
 | `customPayload` | string (hex) | Custom payload bytes |
-| `swiftRefundAddress` | string | **SWIFT quotes only, EVM/Solana source** — source-chain address that receives the refund if the order cannot be completed (defaults to `swapperAddress`). See below. |
+| `refundAddress` | string | Source-chain address that receives the refund if the order cannot be completed (defaults to `swapperAddress`). Honoured by SWIFT and BLINK quotes. See below. |
+| `swiftRefundAddress` | string | Older name of `refundAddress`, **SWIFT quotes only, EVM/Solana source**. Still accepted and unchanged. |
+| `allowBlinkEvmDirectTransfer` | boolean | **BLINK quotes from EVM only** — let the deposit be a plain token transfer that needs no approval. Off by default; read [the warning](#direct-transfer-allowblinkevmdirecttransfer) before enabling it. |
 
-#### `swiftRefundAddress` (custom refund address)
+#### `refundAddress` (custom refund address)
 
-By default, a SWIFT order that cannot be completed refunds to the swapper wallet on the source chain. Pass `swiftRefundAddress` to receive refunds at a different source-chain address — useful when the initiating wallet cannot receive funds back.
+By default, an order that cannot be completed refunds to the swapper wallet on the source chain. Pass `refundAddress` to receive refunds at a different source-chain address — useful when the initiating wallet cannot receive funds back.
 
-- Only supported on `SWIFT` quotes; the server returns `400 INVALID_REQUEST` for other quote types (which always refund to the swapper wallet).
-- Not supported for swaps from Sui.
-- Gasless SWIFT orders must refund to the order signer: fetch the quote with `gasless: false` to use a custom refund address (HyperCore withdraws are the exception and accept it).
+- **SWIFT**: honoured. Gasless SWIFT orders must refund to the order signer: fetch the quote with `gasless: false` to use a custom refund address (HyperCore withdraws are the exception and accept it). Not supported for swaps from Sui.
+- **BLINK**: honoured, but the order is bound to its refund address when the quote is issued. Send the same `refundAddress` to `/quote` and to `/build`; a different one (or none) fails the build.
+- **MCTP and Fast MCTP** refund to the destination address, **Wormhole and monochain** to the swapper. A `refundAddress` naming any other wallet returns `400 INVALID_REQUEST`.
+
+`swiftRefundAddress` is the previous name of this param and keeps its exact behaviour: it is only accepted on `SWIFT` quotes (`400 INVALID_REQUEST` for other quote types) and not for swaps from Sui. When both names are sent they must hold the same address.
 
 **EVM Response:**
 ```json
@@ -538,7 +552,7 @@ By default, a SWIFT order that cannot be completed refunds to the swapper wallet
 }
 ```
 
-**EVM Gasless Response** (quotes with `"gasless": true` — this covers both SWIFT gasless orders and HyperCore withdraws): instead of transaction calldata, the response carries EIP-712 typed data. The client flow is identical for every gasless transaction — no need to know which kind it is:
+**EVM Gasless Response** (quotes with `"gasless": true` — this covers SWIFT gasless orders, HyperCore withdraws and BLINK gasless orders): instead of transaction calldata, the response carries EIP-712 typed data. The client flow is identical for every gasless transaction — no need to know which kind it is:
 
 1. `signature = wallet.signTypedData(typedData.domain, typedData.types, typedData.value)`
 2. `POST /submit` with `{ transaction, signature }` — the `transaction` object echoed back unchanged
@@ -560,7 +574,7 @@ By default, a SWIFT order that cannot be completed refunds to the swapper wallet
 }
 ```
 
-> **Token allowance for gasless orders**: if the input token allowance is not already in place, fetch permit typed data from [`POST /permit-params`](#get-permit-parameters-erc20) (it automatically targets the right spender for gasless quotes), have the user sign it, and pass the resulting `permit` in `params` when calling `POST /build`. It is then carried inside `submitParams` to the relayer. If `/permit-params` responds with `required: false` (e.g. HyperCore withdraws), skip the permit entirely.
+> **Token allowance for gasless orders**: if the input token allowance is not already in place, fetch permit typed data from [`POST /permit-params`](#get-permit-parameters-erc20) (it automatically targets the right spender for gasless quotes), have the user sign it, and pass the resulting `permit` in `params` when calling `POST /build`. It is then carried inside `submitParams` to the relayer. If `/permit-params` responds with `required: false` (e.g. HyperCore withdraws, or a BLINK order whose allowance is already in place), skip the permit entirely. For a token that cannot sign permits, [`POST /approval`](#get-approval-erc20) returns the approve transaction to send instead.
 
 **Solana Response:**
 ```json
@@ -597,9 +611,7 @@ The serialized `transaction` is already partially signed by any SDK-generated ep
 POST /submit
 ```
 
-Relays a signed gasless build result to the Mayan relayer. Send the `transaction` object exactly as returned by `POST /build` together with the user's EIP-712 signature over its `typedData`. The order kind (SWIFT gasless order vs HyperCore withdraw) is detected internally — clients use the exact same request and get the exact same response shape for both.
-
-Gasless submission for Solana and Sui is not supported by this endpoint.
+Relays a signed gasless build result to the Mayan relayer. Send the `transaction` object exactly as returned by `POST /build` together with the user's EIP-712 signature over its `typedData`. The order kind (SWIFT gasless order, HyperCore withdraw, BLINK gasless order) is detected internally — clients use the exact same request and get the exact same response shape for all of them.
 
 **Request Body:**
 ```json
@@ -608,6 +620,10 @@ Gasless submission for Solana and Sui is not supported by this endpoint.
   "signature": "0x..."
 }
 ```
+
+Gasless orders from Solana and Sui exist for [BLINK quotes](#gasless-blink-orders) only. There the user signs the sponsored transaction itself instead of typed data, so the request carries the signed transaction (Solana) or the transaction signature (Sui) — see that section.
+
+A submission the relayer refuses is returned as `400` with the relayer's own error code, for example `BLINK_BAD_SIGNATURE` or `BLINK_SUBMIT_THROTTLED` (a submission for the same quote is still in flight — retry shortly). `SUBMIT_FAILED` means the order for this quote has already failed: fetch a new quote and build again.
 
 **Response:**
 ```json
@@ -627,9 +643,9 @@ Gasless submission for Solana and Sui is not supported by this endpoint.
 POST /permit-params
 ```
 
-Gets EIP-2612 permit parameters for gasless token approvals. The spender is derived from the quote automatically: for gasless SWIFT quotes the permit targets the Mayan Swift contract (which pulls the tokens when the relayer submits the order); for all other quotes it targets the Mayan Forwarder.
+Gets EIP-2612 permit parameters for gasless token approvals. The spender is derived from the quote automatically: for gasless SWIFT quotes the permit targets the Mayan Swift contract (which pulls the tokens when the relayer submits the order); for BLINK quotes it targets Blink's router, or Permit2 (for an unlimited amount) when the order is gasless; for all other quotes it targets the Mayan Forwarder.
 
-When the quote needs no permit at all — native gas token input (`fromToken` is the zero address) or a HyperCore withdraw (`fromChain: "hypercore"`) — the endpoint responds with `required: false` and no `permitParams`:
+When the quote needs no permit at all — native gas token input (`fromToken` is the zero address), a HyperCore withdraw (`fromChain: "hypercore"`), or a BLINK deposit that spends no allowance or whose allowance is already in place — the endpoint responds with `required: false` and no `permitParams`:
 
 ```json
 {
@@ -646,6 +662,8 @@ When the quote needs no permit at all — native gas token input (`fromToken` is
   "deadline": "1705320000"
 }
 ```
+
+`deadline` is optional (one hour from now by default). For BLINK quotes also send `allowBlinkEvmDirectTransfer` with the same value you will send to `POST /build`.
 
 **Response:**
 ```json
@@ -678,6 +696,178 @@ When the quote needs no permit at all — native gas token input (`fromToken` is
   }
 }
 ```
+
+---
+
+### Get Approval (ERC20)
+
+```
+POST /approval
+```
+
+Tells you what the wallet must approve before swapping a quote from an EVM chain, for **any** quote type. The contract that pulls the input token depends on the route — the Mayan Forwarder, a gasless Swift contract, Blink's deposit contract, or Permit2 — so ask here instead of assuming the forwarder.
+
+**Request Body:**
+```json
+{
+  "quote": { /* Quote object */ },
+  "walletAddress": "0xYourWalletAddress"
+}
+```
+
+For BLINK quotes also send `allowBlinkEvmDirectTransfer` with the same value you will send to `POST /build`.
+
+**Response** when the swap spends an ERC20 allowance:
+```json
+{
+  "success": true,
+  "required": true,
+  "token": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+  "spender": "0x...",
+  "amount": "5000000",
+  "approveAmount": "5000000",
+  "allowanceEnough": false,
+  "transactions": [
+    { "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913", "data": "0x095ea7b3...", "value": "0x0", "chainId": 8453 }
+  ]
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `spender` | The contract to approve |
+| `amount` | The allowance the swap spends |
+| `approveAmount` | What an approve transaction should grant: `amount`, or unlimited when the spender is Permit2 (gasless BLINK — approved once per token) |
+| `allowanceEnough` | Whether the wallet's current allowance already covers the swap |
+| `transactions` | Ready-to-send approve transactions, to send in order. Empty when `allowanceEnough` is `true`. Usually one; two for USDT on Ethereum when its allowance must be reset first |
+
+When nothing has to be approved — native input, a non-EVM source chain, a HyperCore withdraw, or a BLINK direct transfer — the response is `{ "success": true, "required": false }`.
+
+```typescript
+const approval = await (await fetch('http://localhost:3000/approval', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ quote, walletAddress: wallet.address }),
+})).json();
+
+if (approval.required && !approval.allowanceEnough) {
+  for (const tx of approval.transactions) {
+    await (await wallet.sendTransaction(tx)).wait();
+  }
+}
+```
+
+---
+
+### BLINK Quotes
+
+BLINK is Mayan's inventory-backed route: usually the fastest one, with the price fixed when the quote is issued. `/quote` offers it **by default**, next to the other quote types, and it often ranks first. Send `blink=false` to leave it out.
+
+Swapping a BLINK quote differs from the other quote types:
+
+- the order is bound to its recipient, signer and refund address **when the quote is fetched**;
+- the ERC20 approval goes to Blink's deposit contract, not to the Mayan Forwarder;
+- a gasless BLINK order is signed differently on each chain.
+
+#### Price previews and quotes that can be built
+
+What a BLINK quote is good for depends on how it was fetched:
+
+- **Without `destinationAddress` and `swapperAddress`** it is a *price preview*. It shows the route and the price, has no `blinkQuote` field, and **cannot be built**. Use it to display prices before the wallets are known.
+- **With both addresses** (plus `refundAddress` to refund somewhere other than the swapper) it carries its order in `blinkQuote` and can be built:
+
+```
+GET /quote?fromToken=0x833589fcd6edb6e08f4c7c32d4f71b54bda02913&fromChain=base&toToken=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&toChain=solana&amountIn64=5000000&slippageBps=auto&destinationAddress=<recipient>&swapperAddress=<signer wallet>
+```
+
+Fetching the quote with the addresses before building it is up to the client. `POST /build`, `POST /approval` and `POST /permit-params` answer a price preview with `400` and the code `QUOTE_INCOMPLETE`:
+
+```json
+{
+  "success": false,
+  "error": "Incomplete BLINK quote: it was fetched without destinationAddress and swapperAddress, so it carries no order and cannot be built. Fetch the quote again with destinationAddress and swapperAddress (the wallet that signs the swap) and build that one.",
+  "code": "QUOTE_INCOMPLETE"
+}
+```
+
+> **Integrations that predate BLINK**: a client that builds `quotes[0]` without sending the addresses to `/quote` gets `QUOTE_INCOMPLETE` on every route where BLINK ranks first. Either send `destinationAddress` and `swapperAddress` with the quote request and follow the BLINK steps below, or send `blink=false` to keep receiving the quote types it knows.
+
+- A BLINK order carries no payload or memo, so a request with `payload`, `memoHex` or `solanaBridgeOptions.customPayload` never gets a BLINK quote back. If BLINK is the only route on offer, `/quote` answers `400` with the code `PAYLOAD_NOT_SUPPORTED`; nothing has to be changed in the request.
+- A quote also stays a price preview when the addresses are not valid on their chains.
+- BLINK quotes have `"type": "BLINK"`. Other quote types are returned next to them; pick by `type` if you want to prefer or avoid BLINK.
+- A BLINK quote **expires 30 minutes** after it is issued; building it after that fails, so fetch a new one. Send the built transaction promptly and never replay an old one.
+- Not offered for HyperCore routes, same-chain swaps or deposit-address (`mpsDeposit`) quotes.
+
+#### Building and sending
+
+Call `POST /build` as for any other quote, with the same `destinationAddress` (and `refundAddress`, if any) the quote was fetched with. `referrerAddresses` must also match the quote. `customPayload` and `swiftRefundAddress` are rejected.
+
+- **EVM**: the response has the usual `{ to, data, value, chainId }` shape. Before sending it, make sure the allowance is in place with [`POST /approval`](#get-approval-erc20) or a permit from [`POST /permit-params`](#get-permit-parameters-erc20) — both name the right contract. Approving the Mayan Forwarder does nothing for a BLINK deposit.
+- **Solana**: a regular transaction, signed and sent like any other build.
+- **Sui**: a regular transaction. When the route starts with a swap on Sui (input token differs from the token Blink locks), the transaction only *opens* the swap: it moves the input into the wallet's own Sui address balance and allows Blink to swap and deposit it within five minutes. If Blink does not execute it, nothing has left the wallet, but the tokens then sit in the address balance rather than in coin objects.
+
+#### Direct transfer (`allowBlinkEvmDirectTransfer`)
+
+For an ERC20 input on EVM, Blink can accept a plain token `transfer` to its escrow with the quote hash appended to the calldata. It needs no approval and the least gas. It is off by default; pass `"allowBlinkEvmDirectTransfer": true` in the `/build` params to allow it. The server still falls back to the normal deposit when the order does not allow it or when the swapper address has code (a Safe, an ERC-4337 account, an EIP-7702 delegated wallet).
+
+When the build is a direct transfer the response says so:
+
+```json
+{
+  "chainCategory": "evm",
+  "quoteType": "BLINK",
+  "gasless": false,
+  "directTransfer": true,
+  "transaction": { "to": "<input token>", "data": "0xa9059cbb...", "value": "0x00", "chainId": 8453 }
+}
+```
+
+> **Warning — funds can get stuck.** Blink recognises a direct transfer only by the calldata of the transaction itself. Send `to` and `data` **exactly as returned**, as a top-level transaction **from the swapper wallet**. If it is wrapped in a batch or multicall, sent through a smart account or a relayer, or has anything appended to its calldata, the tokens reach the escrow without an order attached and are **not refunded automatically**. Do not enable this unless you control how the transaction is sent, and leave it off for smart accounts that are not deployed yet (they have no code to detect).
+
+Send the same flag to `/approval` and `/permit-params` so they describe the same deposit; with a direct transfer they answer `required: false`.
+
+#### Gasless BLINK orders
+
+Fetch the quote with `gasless=true` as well. The returned quote has `"gasless": true`, the build returns something to sign instead of something to send, and `POST /submit` relays it. `orderId` in the response is the id to track the order with on the Mayan explorer (`BLINK_<quote hash>`).
+
+**EVM** — identical to every other gasless order: sign `typedData`, post `{ transaction, signature }`. The typed data is a Permit2 transfer, so Permit2 needs an allowance on the input token once per token and wallet. `POST /permit-params` returns the permit for it when it is missing (pass the signed `permit` to `/build`, no gas needed), and `POST /approval` returns the approve transaction for tokens that cannot sign permits.
+
+**Solana** — the build has `"gasless": true` and a transaction whose fee payer is the Blink sponsor, so it cannot be broadcast by the client. Sign it as the swapper and submit the signed transaction:
+
+```typescript
+const tx = VersionedTransaction.deserialize(Buffer.from(transaction.transaction, 'base64'));
+tx.sign([userKeypair]); // or your wallet's signTransaction
+
+await fetch('http://localhost:3000/submit', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    transaction, // the build result, unchanged
+    signedTransaction: Buffer.from(tx.serialize()).toString('base64'),
+  }),
+});
+```
+
+The transaction carries a recent blockhash: sign and submit it within about a minute.
+
+**Sui** — the build has `"gasless": true` and a transaction whose gas is owned by the Blink sponsor. Sign its bytes and submit the signature:
+
+```typescript
+const bytes = Uint8Array.from(Buffer.from(transaction.transaction, 'base64'));
+const { signature } = await keypair.signTransaction(bytes);
+
+await fetch('http://localhost:3000/submit', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ transaction, signature }),
+});
+```
+
+A gasless order is accepted once per quote: always submit the exact build you signed, and fetch a new quote after a failed one.
+
+#### Rate limits
+
+Building a BLINK transaction reads Blink's API from this server without an API key, on a per-IP budget. When it is spent, `POST /build` answers `429` with code `RATE_LIMITED`; retry shortly.
 
 ---
 
@@ -878,7 +1068,7 @@ const result = await suiClient.signAndExecuteTransaction({
 
 ## ERC20 Token Approval
 
-Before swapping ERC20 tokens on EVM chains, you must authorize the Mayan Forwarder contract to spend your tokens. There are two methods:
+Before swapping ERC20 tokens on EVM chains, you must authorize the contract that pulls them. For every quote type except BLINK that is the Mayan Forwarder (gasless SWIFT orders use a permit, see above), and the two methods below apply as they always have. [`POST /approval`](#get-approval-erc20) answers the same question for any quote type, BLINK included, and is the recommended way for new integrations.
 
 ### Method 1: Standard ERC20 Approval (Pre-approve)
 
@@ -1035,6 +1225,9 @@ bun run test:watch
 | EVM -> EVM | Cross-chain SWIFT, MCTP |
 | Monochain | Solana, Base |
 | Permit | SWIFT with ERC20 permit |
+| BLINK defaults | On by default, `blink=false`, no BLINK with a payload or memo, price previews refused with `QUOTE_INCOMPLETE` |
+| BLINK | EVM (deposit, direct transfer, gasless), Solana (normal, gasless), Sui |
+| Approval / refund address | `/approval` per quote type, `refundAddress` rules |
 
 ### Test Environment Variables
 
@@ -1065,6 +1258,10 @@ All endpoints return consistent error responses:
 | `INVALID_REQUEST` | Missing or invalid request parameters |
 | `INVALID_SIGNATURE` | Quote signature verification failed |
 | `BUILD_FAILED` | Transaction building failed |
+| `RATE_LIMITED` | An upstream API asked to slow down (BLINK builds) — retry shortly |
+| `SUBMIT_FAILED` | The gasless order for this quote has already failed — fetch a new quote |
+| `QUOTE_INCOMPLETE` | The BLINK quote is a price preview — fetch it again with `destinationAddress` and `swapperAddress` |
+| `PAYLOAD_NOT_SUPPORTED` | The request carries a payload or memo and the only route on offer is BLINK, which cannot carry one |
 | `INTERNAL_ERROR` | Unexpected server error |
 
 ## Architecture
@@ -1081,7 +1278,9 @@ src/
 │   └── sui.ts        # Sui transaction builder
 └── utils/
     ├── signature.ts  # Quote signature verification
-    └── hypercore.ts  # HyperCore permit utilities
+    ├── hypercore.ts  # Permit utilities (forwarder, Swift, HyperCore)
+    ├── approval.ts   # Approval target and BLINK permits, for any quote type
+    └── evmProvider.ts # EVM JSON-RPC providers pinned to their chain
 
 tests/
 ├── setup.ts          # Test setup
