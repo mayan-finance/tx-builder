@@ -29,7 +29,7 @@ export const apiRequestDuration = new Histogram({
  */
 export function metricsMiddleware() {
   return (req: Request, res: Response, next: NextFunction) => {
-    if (req.path === '/health' || req.path === '/metrics' || req.method === 'OPTIONS') {
+    if (req.path === '/health' || req.path === '/v2/health' || req.path === '/metrics' || req.method === 'OPTIONS') {
       return next();
     }
 

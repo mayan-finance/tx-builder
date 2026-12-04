@@ -9,6 +9,8 @@ import { buildTransaction, type BuilderConnections } from './builders';
 import { getPermitParams, getHyperCorePermitParams } from './utils/hypercore';
 import { getApproval, getBlinkPermitParams } from './utils/approval';
 import { createEvmProviderResolver } from './utils/evmProvider';
+import { upstreamRejection, errorMessage } from './utils/upstream';
+import { withBlinkApiKey } from './utils/blinkApiKey';
 import { metricsMiddleware, getMetrics } from './middleware/apiKey';
 import type {
   SignedQuote,
@@ -48,6 +50,21 @@ const ERROR_CODES = {
   PAYLOAD_NOT_SUPPORTED: 'PAYLOAD_NOT_SUPPORTED',
 } as const;
 
+// The unversioned paths are version 1 of the API. Version 2 is served under
+// this prefix by the same handlers, which read apiVersion() where the two
+// versions differ.
+const V2_PREFIX = '/v2';
+
+// The paths of an endpoint that both API versions serve
+function inBothVersions(path: string): string[] {
+  return [path, `${V2_PREFIX}${path}`];
+}
+
+// Express matches paths case-insensitively, so /V2/quote is version 2 as well
+function apiVersion(req: Request): 1 | 2 {
+  return req.path.toLowerCase().startsWith(`${V2_PREFIX}/`) ? 2 : 1;
+}
+
 /**
  * Recursively convert BigInt values to strings for JSON serialization
  */
@@ -69,6 +86,26 @@ function serializeBigInts(obj: unknown): unknown {
     return result;
   }
   return obj;
+}
+
+// The answer to a failed build, approval or permit lookup
+function sendBuildError(error: unknown, res: Response<ErrorResponse>, logPrefix: string) {
+  console.error(`${logPrefix}:`, error);
+  // Blink's keyless budget is per IP, and it answers gRPC code 8 when it is
+  // spent: that is a retry-later, not a failed build.
+  const rejection = upstreamRejection(error);
+  if (rejection?.code === 8) {
+    return res.status(429).json({
+      success: false,
+      error: typeof rejection.message === 'string' ? rejection.message : 'Rate limited upstream, retry shortly',
+      code: ERROR_CODES.RATE_LIMITED,
+    });
+  }
+  return res.status(500).json({
+    success: false,
+    error: errorMessage(error),
+    code: ERROR_CODES.BUILD_FAILED,
+  });
 }
 
 export function createServer(config: ServerConfig) {
@@ -115,11 +152,12 @@ export function createServer(config: ServerConfig) {
   };
 
   // Health check
-  app.get('/health', (_req: Request, res: Response) => {
+  app.get(inBothVersions('/health'), (_req: Request, res: Response) => {
     res.json({ status: 'ok', timestamp: new Date().toISOString() });
   });
 
-  // Get forwarder address for ERC20 approvals
+  // Get forwarder address for ERC20 approvals. Version 1 only: the forwarder is
+  // not the spender of every quote type, which POST /approval answers per quote
   app.get('/forwarder-address', (_req: Request, res: Response) => {
     res.json({
       success: true,
@@ -130,7 +168,7 @@ export function createServer(config: ServerConfig) {
 
   // Fetch token list for a single chain
   // Wraps SDK fetchTokenList(chain, nonPortal?, tokenStandards?, apiKey?)
-  app.get('/tokens', async (req: Request, res: Response<FetchTokensResponse | ErrorResponse>) => {
+  app.get(inBothVersions('/tokens'), async (req: Request, res: Response<FetchTokensResponse | ErrorResponse>) => {
     try {
       const chain = req.query.chain as ChainName | undefined;
       if (!chain) {
@@ -165,7 +203,7 @@ export function createServer(config: ServerConfig) {
 
   // Fetch token list across every chain, keyed by chain name
   // Wraps SDK fetchAllTokenList(tokenStandards?, apiKey?)
-  app.get('/tokens/all', async (req: Request, res: Response<FetchAllTokensResponse | ErrorResponse>) => {
+  app.get(inBothVersions('/tokens/all'), async (req: Request, res: Response<FetchAllTokensResponse | ErrorResponse>) => {
     try {
       const standardsError = parseTokenStandards(req.query.tokenStandards);
       if ('error' in standardsError) {
@@ -211,7 +249,7 @@ export function createServer(config: ServerConfig) {
   }
 
   // Fetch quote endpoint (GET — query params only, no extraInstructions support)
-  app.get('/quote', async (req: Request, res: Response<FetchQuoteResponse | ErrorResponse>) => {
+  app.get(inBothVersions('/quote'), async (req: Request, res: Response<FetchQuoteResponse | ErrorResponse>) => {
     const query = req.query;
 
     // extraInstructions / solanaBridgeOptions / referrers cannot be expressed
@@ -260,7 +298,7 @@ export function createServer(config: ServerConfig) {
   });
 
   // Fetch quote endpoint (POST — JSON body, supports extraInstructions and solanaBridgeOptions)
-  app.post('/quote', async (req: Request, res: Response<FetchQuoteResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/quote'), async (req: Request, res: Response<FetchQuoteResponse | ErrorResponse>) => {
     const body = (req.body ?? {}) as FetchQuoteRequest;
     return handleFetchQuote(body, req, res);
   });
@@ -320,8 +358,10 @@ export function createServer(config: ServerConfig) {
       if (body.guaranteedOutput !== undefined) quoteOptions.guaranteedOutput = body.guaranteedOutput;
       if (body.payload) quoteOptions.payload = body.payload;
       if (body.monoChain !== undefined) quoteOptions.monoChain = body.monoChain;
-      // BLINK is offered by default, as in the SDK
-      quoteOptions.blink = body.blink !== false && config.blinkEnabled !== false;
+      // BLINK is offered by default from version 2 on, as in the SDK. Version 1
+      // clients predate it, so they get it only when they ask for it.
+      const blinkRequested = apiVersion(req) === 1 ? body.blink === true : body.blink !== false;
+      quoteOptions.blink = blinkRequested && config.blinkEnabled !== false;
       if (body.memoHex) quoteOptions.memoHex = body.memoHex;
       if (body.mpsDeposit !== undefined) quoteOptions.mpsDeposit = body.mpsDeposit;
       if (body.mpsUserId) quoteOptions.mpsUserId = body.mpsUserId;
@@ -389,7 +429,7 @@ export function createServer(config: ServerConfig) {
   }
 
   // Build transaction endpoint
-  app.post('/build', async (req: Request, res: Response<BuildTransactionResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/build'), async (req: Request, res: Response<BuildTransactionResponse | ErrorResponse>) => {
     try {
       const body = req.body as BuildTransactionRequest;
 
@@ -444,11 +484,10 @@ export function createServer(config: ServerConfig) {
       }
 
       // Build transaction
-      const transaction = await buildTransaction(
-        quote as Quote,
-        body.params,
-        connections,
-        req.headers['x-api-key'] as string | undefined
+      const transaction = await withBlinkApiKey(
+        quote,
+        req.headers['x-api-key'] as string | undefined,
+        (apiKey) => buildTransaction(quote as Quote, body.params, connections, apiKey)
       );
 
       return res.json({
@@ -456,26 +495,7 @@ export function createServer(config: ServerConfig) {
         transaction: serializeBigInts(transaction) as typeof transaction,
       });
     } catch (error) {
-      console.error('Build transaction error:', error);
-      // Upstream APIs reject with a plain { code, message } body. Blink's
-      // keyless budget is per IP, and it answers gRPC code 8 when it is spent:
-      // that is a retry-later, not a failed build.
-      const upstream = error instanceof Error ? undefined : error as { code?: unknown; message?: unknown } | null;
-      if (upstream?.code === 8) {
-        return res.status(429).json({
-          success: false,
-          error: typeof upstream.message === 'string' ? upstream.message : 'Rate limited upstream, retry shortly',
-          code: ERROR_CODES.RATE_LIMITED,
-        });
-      }
-      const message = error instanceof Error
-        ? error.message
-        : typeof upstream?.message === 'string' ? upstream.message : 'Unknown error';
-      return res.status(500).json({
-        success: false,
-        error: message,
-        code: ERROR_CODES.BUILD_FAILED,
-      });
+      return sendBuildError(error, res, 'Build transaction error');
     }
   });
 
@@ -486,7 +506,7 @@ export function createServer(config: ServerConfig) {
   // kind (SWIFT gasless order, HyperCore withdraw, BLINK gasless order) is
   // detected internally - clients use the exact same flow for all of them and
   // get back an orderId.
-  app.post('/submit', async (req: Request, res: Response<SubmitTransactionResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/submit'), async (req: Request, res: Response<SubmitTransactionResponse | ErrorResponse>) => {
     try {
       const body = req.body as SubmitTransactionRequest;
 
@@ -643,7 +663,7 @@ export function createServer(config: ServerConfig) {
   });
 
   // General permit params endpoint (for ERC20 token allowance)
-  app.post('/permit-params', async (req: Request, res: Response<PermitParamsResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/permit-params'), async (req: Request, res: Response<PermitParamsResponse | ErrorResponse>) => {
     try {
       const body = req.body as PermitParamsRequest;
 
@@ -711,12 +731,17 @@ export function createServer(config: ServerConfig) {
             code: ERROR_CODES.QUOTE_INCOMPLETE,
           });
         }
-        return res.json(await getBlinkPermitParams(
-          quote as Quote,
-          body.walletAddress,
-          deadline,
-          provider,
-          body.allowBlinkEvmDirectTransfer === true
+        return res.json(await withBlinkApiKey(
+          quote,
+          req.headers['x-api-key'] as string | undefined,
+          (apiKey) => getBlinkPermitParams(
+            quote as Quote,
+            body.walletAddress,
+            deadline,
+            provider,
+            body.allowBlinkEvmDirectTransfer === true,
+            apiKey
+          )
         ));
       }
 
@@ -734,13 +759,7 @@ export function createServer(config: ServerConfig) {
         permitParams,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      console.error('Permit params error:', error);
-      return res.status(500).json({
-        success: false,
-        error: message,
-        code: ERROR_CODES.BUILD_FAILED,
-      });
+      return sendBuildError(error, res, 'Permit params error');
     }
   });
 
@@ -748,7 +767,7 @@ export function createServer(config: ServerConfig) {
   // The contract that pulls the input token depends on the route (Mayan
   // forwarder, gasless Swift contract, Blink escrow/router, Permit2), so
   // clients ask here instead of assuming the forwarder.
-  app.post('/approval', async (req: Request, res: Response<ApprovalResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/approval'), async (req: Request, res: Response<ApprovalResponse | ErrorResponse>) => {
     try {
       const body = req.body as ApprovalRequest;
 
@@ -797,25 +816,24 @@ export function createServer(config: ServerConfig) {
       }
 
       const provider = getEvmProvider(getEvmChainIdByName(quote.fromChain));
-      return res.json(await getApproval(
-        quote as Quote,
-        body.walletAddress,
-        provider,
-        body.allowBlinkEvmDirectTransfer === true
+      return res.json(await withBlinkApiKey(
+        quote,
+        req.headers['x-api-key'] as string | undefined,
+        (apiKey) => getApproval(
+          quote as Quote,
+          body.walletAddress,
+          provider,
+          body.allowBlinkEvmDirectTransfer === true,
+          apiKey
+        )
       ));
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      console.error('Approval error:', error);
-      return res.status(500).json({
-        success: false,
-        error: message,
-        code: ERROR_CODES.BUILD_FAILED,
-      });
+      return sendBuildError(error, res, 'Approval error');
     }
   });
 
   // HyperCore permit params endpoint (for USDC deposit on Arbitrum)
-  app.post('/hypercore/permit-params', async (req: Request, res: Response<HyperCorePermitParamsResponse | ErrorResponse>) => {
+  app.post(inBothVersions('/hypercore/permit-params'), async (req: Request, res: Response<HyperCorePermitParamsResponse | ErrorResponse>) => {
     try {
       const body = req.body as HyperCorePermitParamsRequest;
 
@@ -863,13 +881,7 @@ export function createServer(config: ServerConfig) {
         permitParams,
       });
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown error';
-      console.error('HyperCore permit params error:', error);
-      return res.status(500).json({
-        success: false,
-        error: message,
-        code: ERROR_CODES.BUILD_FAILED,
-      });
+      return sendBuildError(error, res, 'HyperCore permit params error');
     }
   });
 

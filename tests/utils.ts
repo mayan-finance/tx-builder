@@ -174,12 +174,8 @@ export interface QuoteParams {
   mctp?: boolean;
   fastMctp?: boolean;
   monoChain?: boolean;
-  blink?: boolean;
 }
 
-// Returns the best quote of the route types that were asked for. Like the
-// other types, BLINK is left out unless asked for: without the swap addresses
-// it would only be a price preview, which cannot be built.
 export async function fetchQuote(params: QuoteParams): Promise<any> {
   const queryParams = new URLSearchParams({
     fromToken: params.fromToken,
@@ -192,7 +188,6 @@ export async function fetchQuote(params: QuoteParams): Promise<any> {
     mctp: String(params.mctp ?? false),
     fastMctp: String(params.fastMctp ?? false),
     monoChain: String(params.monoChain ?? false),
-    blink: String(params.blink ?? false),
   });
 
   const response = await fetch(`${SERVER_URL}/quote?${queryParams}`, {
@@ -219,7 +214,6 @@ export async function fetchQuoteRaw(params: QuoteParams): Promise<{ status: numb
     mctp: String(params.mctp ?? false),
     fastMctp: String(params.fastMctp ?? false),
     monoChain: String(params.monoChain ?? false),
-    blink: String(params.blink ?? false),
   });
 
   const response = await fetch(`${SERVER_URL}/quote?${queryParams}`, {
@@ -470,26 +464,52 @@ export async function waitForSwapIndexed(sourceTxHash: string, timeoutMs: number
   throw new Error(`Swap not indexed after ${timeoutMs}ms: ${sourceTxHash}`);
 }
 
-// Raw helpers for endpoints and params the typed helpers above do not cover
-export async function getQuoteRaw(query: Record<string, string>): Promise<{ status: number; data: any }> {
-  const response = await fetch(`${SERVER_URL}/quote?${new URLSearchParams(query)}`, { method: 'GET' });
+// Version 2 of the API is served under this prefix; the unversioned paths are
+// version 1
+export const V2 = '/v2';
+
+// A Mayan API key for the tests that send one. Optional: those tests are
+// skipped without it.
+export const API_KEY = process.env.SWAP_SDK_API_KEY || undefined;
+
+function apiKeyHeader(apiKey?: string): Record<string, string> {
+  return apiKey ? { 'x-api-key': apiKey } : {};
+}
+
+// Raw helpers for endpoints and params the typed helpers above do not cover.
+// `prefix` picks the API version: '' for version 1, V2 for version 2.
+export async function getQuoteRaw(
+  query: Record<string, string>,
+  prefix = '',
+  apiKey?: string
+): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}${prefix}/quote?${new URLSearchParams(query)}`, {
+    method: 'GET',
+    headers: apiKeyHeader(apiKey),
+  });
   return { status: response.status, data: await response.json() };
 }
 
-export async function postJsonRaw(path: string, body: unknown): Promise<{ status: number; data: any }> {
+export async function getRaw(path: string): Promise<{ status: number; data: any }> {
+  const response = await fetch(`${SERVER_URL}${path}`, { method: 'GET' });
+  return { status: response.status, data: await response.json().catch(() => undefined) };
+}
+
+export async function postJsonRaw(path: string, body: unknown, apiKey?: string): Promise<{ status: number; data: any }> {
   const response = await fetch(`${SERVER_URL}${path}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...apiKeyHeader(apiKey) },
     body: JSON.stringify(body),
   });
   return { status: response.status, data: await response.json() };
 }
 
 // The BLINK quote of a route, or undefined when Blink does not offer the route
-// right now (it depends on Blink's inventory). BLINK is on by default; the
-// quote can be built when the query has destinationAddress and swapperAddress.
+// right now (it depends on Blink's inventory). Fetched from version 2, where
+// BLINK is on by default; the quote can be built when the query has
+// destinationAddress and swapperAddress.
 export async function fetchBlinkQuote(query: Record<string, string>): Promise<any | undefined> {
-  const { data } = await getQuoteRaw({ slippageBps: 'auto', ...query });
+  const { data } = await getQuoteRaw({ slippageBps: 'auto', ...query }, V2);
   if (!data.success) return undefined;
   const wantGasless = query.gasless === 'true';
   return data.quotes.find((q: any) => q.type === 'BLINK' && Boolean(q.gasless) === wantGasless);

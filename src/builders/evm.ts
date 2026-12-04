@@ -137,7 +137,8 @@ export async function buildEvmTransaction(
       signerChainId,
       permitParam,
       evmProvider,
-      getQuoteRefundAddress(quote, swapperAddress, destinationAddress, { refundAddress, swiftRefundAddress })
+      getQuoteRefundAddress(quote, swapperAddress, destinationAddress, { refundAddress, swiftRefundAddress }),
+      apiKey
     );
 
     return {

@@ -445,8 +445,9 @@ export interface FetchQuoteRequest {
   guaranteedOutput?: boolean;
   payload?: string;
   monoChain?: boolean;
-  // BLINK (inventory-backed) quotes. On by default, as in the SDK; send false
-  // to leave them out.
+  // BLINK (inventory-backed) quotes. Version 1 (/quote) offers them only when
+  // this is true; version 2 (/v2/quote) offers them unless it is false, as the
+  // SDK does.
   blink?: boolean;
   memoHex?: string;
   // Mayan Payment Service: request a deposit address instead of a swap tx

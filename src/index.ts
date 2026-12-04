@@ -36,7 +36,8 @@ const config: ServerConfig = {
       ? undefined
       : 'https://fullnode.mainnet.sui.io:443'),
   evmRpcUrls,
-  // BLINK quotes are served to clients that ask for them unless switched off
+  // BLINK quotes are offered (on request in version 1 of the API, by default
+  // in version 2) unless switched off
   blinkEnabled: process.env.BLINK_ENABLED !== 'false',
 };
 

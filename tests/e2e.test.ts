@@ -8,6 +8,7 @@ import {
   fetchQuotePost,
   fetchQuotePostRaw,
   getQuoteRaw,
+  getRaw,
   postJsonRaw,
   fetchBlinkQuote,
   buildTransaction,
@@ -23,8 +24,10 @@ import {
   signPermit,
   approveForwarder,
   getAddresses,
+  API_KEY,
   CHAIN_IDS,
   SERVER_URL,
+  V2,
 } from './utils';
 
 // Get addresses from env keypairs or use defaults
@@ -46,8 +49,8 @@ const ADDRESSES = getAddresses();
  */
 
 describe('E2E: Sui -> Solana', () => {
-  // Test 1: Sui -> Solana (MCTP)
-  it('Test 1: Sui USDC -> Solana USDC via MCTP', async () => {
+  // Test 1: Sui -> Solana (Fast MCTP)
+  it('Test 1: Sui USDC -> Solana USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
     const toToken = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -69,11 +72,11 @@ describe('E2E: Sui -> Solana', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
-    expect(quote.type).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.sui,
@@ -92,8 +95,8 @@ describe('E2E: Sui -> Solana', () => {
     }
   });
 
-  // Test 2: Sui -> Solana (MCTP with native SUI)
-  it('Test 2: Sui SUI -> Solana USDC via MCTP', async () => {
+  // Test 2: Sui -> Solana (Fast MCTP with native SUI)
+  it('Test 2: Sui SUI -> Solana USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0x2::sui::SUI';
     const toToken = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -114,11 +117,11 @@ describe('E2E: Sui -> Solana', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
-    expect(quote.type).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.sui,
@@ -138,8 +141,8 @@ describe('E2E: Sui -> Solana', () => {
 });
 
 describe('E2E: Sui -> EVM', () => {
-  // Test 3: Sui -> Base (MCTP)
-  it('Test 3: Sui USDC -> Base USDC via MCTP', async () => {
+  // Test 3: Sui -> Base (Fast MCTP)
+  it('Test 3: Sui USDC -> Base USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
     const toToken = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
@@ -160,10 +163,11 @@ describe('E2E: Sui -> EVM', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.sui,
@@ -181,8 +185,8 @@ describe('E2E: Sui -> EVM', () => {
     }
   });
 
-  // Test 4: Sui -> Ethereum (MCTP)
-  it('Test 4: Sui USDC -> Ethereum USDC via MCTP', async () => {
+  // Test 4: Sui -> Ethereum (Fast MCTP)
+  it('Test 4: Sui USDC -> Ethereum USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
     const toToken = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
@@ -203,10 +207,11 @@ describe('E2E: Sui -> EVM', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.sui,
@@ -226,8 +231,8 @@ describe('E2E: Sui -> EVM', () => {
 });
 
 describe('E2E: Solana -> Sui', () => {
-  // Test 5: Solana -> Sui (MCTP)
-  it('Test 5: Solana USDC -> Sui USDC via MCTP', async () => {
+  // Test 5: Solana -> Sui (Fast MCTP)
+  it('Test 5: Solana USDC -> Sui USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
     const toToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
@@ -248,10 +253,11 @@ describe('E2E: Solana -> Sui', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.solana,
@@ -269,8 +275,8 @@ describe('E2E: Solana -> Sui', () => {
     }
   });
 
-  // Test 6: Solana -> Sui (MCTP with native SOL)
-  it('Test 6: Solana SOL -> Sui USDC via MCTP', async () => {
+  // Test 6: Solana -> Sui (Fast MCTP with native SOL)
+  it('Test 6: Solana SOL -> Sui USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = 'So11111111111111111111111111111111111111112';
     const toToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
@@ -291,10 +297,11 @@ describe('E2E: Solana -> Sui', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.solana,
@@ -357,8 +364,8 @@ describe('E2E: Solana -> EVM', () => {
     }
   });
 
-  // Test 8: Solana -> Base (MCTP)
-  it('Test 8: Solana USDC -> Base USDC via MCTP', async () => {
+  // Test 8: Solana -> Base (Fast MCTP)
+  it('Test 8: Solana USDC -> Base USDC via Fast MCTP', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
     const toToken = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
@@ -379,10 +386,11 @@ describe('E2E: Solana -> EVM', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.solana,
@@ -445,8 +453,8 @@ describe('E2E: Solana -> EVM', () => {
 });
 
 describe('E2E: EVM -> Sui', () => {
-  // Test 10: Base -> Sui (MCTP) - Uses pre-approval
-  it('Test 10: Base USDC -> Sui USDC via MCTP (Pre-approved)', async () => {
+  // Test 10: Base -> Sui (Fast MCTP) - Uses pre-approval
+  it('Test 10: Base USDC -> Sui USDC via Fast MCTP (Pre-approved)', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913';
     const toToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
@@ -470,10 +478,11 @@ describe('E2E: EVM -> Sui', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.evm,
@@ -492,8 +501,8 @@ describe('E2E: EVM -> Sui', () => {
     }
   });
 
-  // Test 11: Ethereum -> Sui (MCTP) - Uses permit signature
-  it('Test 11: Ethereum USDC -> Sui USDC via MCTP (Permit)', async () => {
+  // Test 11: Ethereum -> Sui (Fast MCTP) - Uses permit signature
+  it('Test 11: Ethereum USDC -> Sui USDC via Fast MCTP (Permit)', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
     const toToken = '0xdba34672e30cb065b1f93e3ab55318768fd6fef66c15942c9f7cb846e2f900e7::usdc::USDC';
@@ -514,10 +523,11 @@ describe('E2E: EVM -> Sui', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     // Get and sign permit
     let permit;
@@ -793,8 +803,8 @@ describe('E2E: EVM -> EVM (Cross-chain)', () => {
     }
   });
 
-  // Test 17: Arbitrum -> Polygon (MCTP) - Uses pre-approval
-  it('Test 17: Arbitrum USDC -> Polygon USDC via MCTP (Pre-approved)', async () => {
+  // Test 17: Arbitrum -> Polygon (Fast MCTP) - Uses pre-approval
+  it('Test 17: Arbitrum USDC -> Polygon USDC via Fast MCTP (Pre-approved)', async () => {
     // ============ FILL THESE VALUES ============
     const fromToken = '0xaf88d065e77c8cC2239327C5EDb3A432268e5831';
     const toToken = '0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359';
@@ -818,10 +828,11 @@ describe('E2E: EVM -> EVM (Cross-chain)', () => {
       toChain,
       amountIn64,
       slippageBps: slippage,
-      mctp: true,
+      fastMctp: true,
     });
 
     expect(quote).toBeDefined();
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransaction(quote, {
       swapperAddress: ADDRESSES.evm,
@@ -1074,8 +1085,6 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
-      // Where Blink serves the route, its quote replaces the SWIFT one in the list
-      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1104,8 +1113,6 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
-      // Where Blink serves the route, its quote replaces the SWIFT one in the list
-      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1158,8 +1165,6 @@ describe('Referrers (multi-referrer fees)', () => {
       amountIn64: '5000000',
       slippageBps: 'auto',
       swift: true,
-      // Where Blink serves the route, its quote replaces the SWIFT one in the list
-      blink: false,
       referrers: REFERRERS,
     });
     const quote = quotes.find((q: any) => q.type === 'SWIFT');
@@ -1240,9 +1245,9 @@ describe('Swift refund address validation', () => {
       toChain: 'solana',
       amountIn64: '5000000',
       slippageBps: 'auto',
-      mctp: true,
+      fastMctp: true,
     });
-    expect(quote.type).toBe('MCTP');
+    expect(quote.type).toBe('FAST_MCTP');
 
     const result = await buildTransactionRaw(quote, {
       swapperAddress: ADDRESSES.evm,
@@ -1329,7 +1334,7 @@ const OTHER_SOLANA_ADDRESS = '7HN4qCvG2dP5oagZRxj2dTGPhksgRnKCaLPjtjKEr1Ho';
 
 const isBlink = (quote: any) => quote.type === 'BLINK';
 
-describe('BLINK quotes: default, opt-out and price previews', () => {
+describe('BLINK quotes: defaults per API version and price previews', () => {
   // Solana -> Base is a route where BLINK ranks first whenever it is offered
   const route = {
     fromToken: BLINK_TOKENS.usdcSolana,
@@ -1347,32 +1352,41 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
     amountIn64: '50000000',
     slippageBps: 'auto',
   };
+  const addresses = { destinationAddress: ADDRESSES.evm, swapperAddress: ADDRESSES.solana };
   const blinkOrder = (quote: any) => quote.blinkQuote?.crossChain ?? quote.blinkQuote?.sameChainSwap;
+  const postQuoteV2 = (body: Record<string, any>) => postJsonRaw(`${V2}/quote`, body);
 
-  // Test 31: BLINK is on by default, as in the SDK, and can be turned off per request
-  it('Test 31: /quote offers BLINK by default and leaves it out with blink=false', async (ctx) => {
-    const off = await getQuoteRaw({ ...route, blink: 'false' });
-    expect(off.status).toBe(200);
-    expect(off.data.quotes.length).toBeGreaterThan(0);
-    expect(off.data.quotes.some(isBlink)).toBe(false);
+  // Test 31: clients of the unversioned API predate BLINK and must not meet it unasked
+  it('Test 31: /quote offers BLINK only on request, /v2/quote by default', async (ctx) => {
+    const expectQuotesWithoutBlink = (result: { status: number; data: any }) => {
+      expect(result.status).toBe(200);
+      expect(result.data.quotes.length).toBeGreaterThan(0);
+      expect(result.data.quotes.some(isBlink)).toBe(false);
+    };
 
-    const offWithAddresses = await getQuoteRaw({
-      ...route,
-      blink: 'false',
-      destinationAddress: ADDRESSES.evm,
-      swapperAddress: ADDRESSES.solana,
-    });
-    expect(offWithAddresses.data.quotes.some(isBlink)).toBe(false);
+    // Version 1: left out unless asked for, with or without the addresses
+    expectQuotesWithoutBlink(await getQuoteRaw(route));
+    expectQuotesWithoutBlink(await getQuoteRaw({ ...route, ...addresses }));
+    expectQuotesWithoutBlink(await getQuoteRaw({ ...route, blink: 'false' }));
+    expectQuotesWithoutBlink(await fetchQuotePostRaw({ ...route, ...addresses }));
 
-    const byDefault = await getQuoteRaw(route);
+    // Version 2: left out only on request
+    expectQuotesWithoutBlink(await getQuoteRaw({ ...route, blink: 'false' }, V2));
+    expectQuotesWithoutBlink(await postQuoteV2({ ...route, ...addresses, blink: false }));
+
+    const byDefault = await getQuoteRaw(route, V2);
     expect(byDefault.status).toBe(200);
     expect(byDefault.data.quotes.length).toBeGreaterThan(0);
     // Whether Blink serves the route right now depends on its inventory
     if (!byDefault.data.quotes.some(isBlink)) return ctx.skip();
 
-    const explicit = await getQuoteRaw({ ...route, blink: 'true' });
-    expect(explicit.status).toBe(200);
-    expect(explicit.data.quotes.some(isBlink)).toBe(true);
+    const byDefaultPost = await postQuoteV2(route);
+    expect(byDefaultPost.status).toBe(200);
+    expect(byDefaultPost.data.quotes.some(isBlink)).toBe(true);
+
+    const onRequest = await getQuoteRaw({ ...route, blink: 'true' });
+    expect(onRequest.status).toBe(200);
+    expect(onRequest.data.quotes.some(isBlink)).toBe(true);
   });
 
   // Test 32: a BLINK order carries no payload or memo
@@ -1388,23 +1402,30 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
         expect(result.data.error).toContain('not supported on this route');
       }
     };
-    const addresses = { destinationAddress: ADDRESSES.evm, swapperAddress: ADDRESSES.solana };
 
-    expectNoBlink(await fetchQuotePostRaw({ ...route, ...addresses, payload: '0x1234' }));
-    expectNoBlink(await fetchQuotePostRaw({ ...route, ...addresses, solanaBridgeOptions: { customPayload: '1234' } }));
-    expectNoBlink(await getQuoteRaw({ ...route, memoHex: '0x1234' }));
-    // Sending blink: true next to a payload is not an error of its own
+    expectNoBlink(await postQuoteV2({ ...route, ...addresses, payload: '0x1234' }));
+    expectNoBlink(await postQuoteV2({ ...route, ...addresses, solanaBridgeOptions: { customPayload: '1234' } }));
+    expectNoBlink(await getQuoteRaw({ ...route, memoHex: '0x1234' }, V2));
+    // Asking for BLINK next to a payload is not an error of its own
+    expectNoBlink(await postQuoteV2({ ...route, blink: true, payload: '0x1234' }));
     expectNoBlink(await fetchQuotePostRaw({ ...route, blink: true, payload: '0x1234' }));
 
-    // With BLINK turned off the routes that carry a payload are all there
-    const off = await fetchQuotePostRaw({ ...route, blink: false, payload: '0x1234' });
-    expect(off.status).toBe(200);
-    expect(off.data.quotes.some(isBlink)).toBe(false);
+    // Where BLINK is left out, the routes that carry a payload are all there:
+    // on request in version 2, and for every version 1 request that does not
+    // ask for BLINK
+    for (const withoutBlink of [
+      await postQuoteV2({ ...route, blink: false, payload: '0x1234' }),
+      await fetchQuotePostRaw({ ...route, payload: '0x1234' }),
+    ]) {
+      expect(withoutBlink.status).toBe(200);
+      expect(withoutBlink.data.quotes.length).toBeGreaterThan(0);
+      expect(withoutBlink.data.quotes.some(isBlink)).toBe(false);
+    }
   });
 
   // Test 33: the order is bound to recipient and signer when the quote is issued
   it('Test 33: a BLINK quote carries its order only when fetched with the addresses', async (ctx) => {
-    const preview = await getQuoteRaw(route);
+    const preview = await getQuoteRaw(route, V2);
     expect(preview.status).toBe(200);
     const previews = preview.data.quotes.filter(isBlink);
     for (const quote of previews) {
@@ -1412,11 +1433,7 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
       expect(quote.signature).toBeDefined();
     }
 
-    const complete = await getQuoteRaw({
-      ...route,
-      destinationAddress: ADDRESSES.evm,
-      swapperAddress: ADDRESSES.solana,
-    });
+    const complete = await getQuoteRaw({ ...route, ...addresses }, V2);
     expect(complete.status).toBe(200);
     const completes = complete.data.quotes.filter(isBlink);
     for (const quote of completes) {
@@ -1429,9 +1446,9 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
 
   // Test 34: fetching the quote again with the addresses is up to the client
   it('Test 34: a BLINK quote fetched without the addresses is refused with QUOTE_INCOMPLETE', async (ctx) => {
-    const { data } = await getQuoteRaw(route);
+    const { data } = await getQuoteRaw(route, V2);
     const preview = data.quotes?.find(isBlink);
-    const evm = await getQuoteRaw(evmRoute);
+    const evm = await getQuoteRaw(evmRoute, V2);
     const evmPreview = evm.data.quotes?.find(isBlink);
     if (!preview && !evmPreview) return ctx.skip();
 
@@ -1441,22 +1458,30 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
       expect(result.data.error).toContain('Fetch the quote again with destinationAddress and swapperAddress');
     };
 
-    if (preview) {
-      expectIncomplete(await buildTransactionRaw(preview, {
-        swapperAddress: ADDRESSES.solana,
-        destinationAddress: ADDRESSES.evm,
-      }));
+    // The same answer on both versions
+    for (const prefix of [V2, '']) {
+      if (preview) {
+        expectIncomplete(await postJsonRaw(`${prefix}/build`, {
+          quote: preview,
+          params: { swapperAddress: ADDRESSES.solana, destinationAddress: ADDRESSES.evm },
+        }));
+      }
+
+      if (evmPreview) {
+        expectIncomplete(await postJsonRaw(`${prefix}/build`, {
+          quote: evmPreview,
+          params: {
+            swapperAddress: ADDRESSES.evm,
+            destinationAddress: ADDRESSES.evm,
+            signerChainId: CHAIN_IDS.arbitrum,
+          },
+        }));
+        expectIncomplete(await postJsonRaw(`${prefix}/approval`, { quote: evmPreview, walletAddress: ADDRESSES.evm }));
+        expectIncomplete(await postJsonRaw(`${prefix}/permit-params`, { quote: evmPreview, walletAddress: ADDRESSES.evm }));
+      }
     }
 
     if (evmPreview) {
-      expectIncomplete(await buildTransactionRaw(evmPreview, {
-        swapperAddress: ADDRESSES.evm,
-        destinationAddress: ADDRESSES.evm,
-        signerChainId: CHAIN_IDS.arbitrum,
-      }));
-      expectIncomplete(await postJsonRaw('/approval', { quote: evmPreview, walletAddress: ADDRESSES.evm }));
-      expectIncomplete(await postJsonRaw('/permit-params', { quote: evmPreview, walletAddress: ADDRESSES.evm }));
-
       // The same route fetched with the addresses builds
       const complete = await fetchBlinkQuote({
         ...evmRoute,
@@ -1464,10 +1489,13 @@ describe('BLINK quotes: default, opt-out and price previews', () => {
         swapperAddress: ADDRESSES.evm,
       });
       if (complete) {
-        const built = await buildTransactionRaw(complete, {
-          swapperAddress: ADDRESSES.evm,
-          destinationAddress: ADDRESSES.evm,
-          signerChainId: CHAIN_IDS.arbitrum,
+        const built = await postJsonRaw(`${V2}/build`, {
+          quote: complete,
+          params: {
+            swapperAddress: ADDRESSES.evm,
+            destinationAddress: ADDRESSES.evm,
+            signerChainId: CHAIN_IDS.arbitrum,
+          },
         });
         expect(built.status).toBe(200);
         expect(built.data.transaction.quoteType).toBe('BLINK');
@@ -1519,14 +1547,15 @@ describe('BLINK quotes', () => {
       expect(approval.data.transactions[0].chainId).toBe(CHAIN_IDS.base);
     }
 
-    // A permit for a BLINK deposit never names the forwarder
+    // The permit flow of the other quote types works unchanged: the same
+    // response whatever the current allowance, for the contract that pulls
+    // this deposit rather than the forwarder
     const permit = await postJsonRaw('/permit-params', { quote, walletAddress: ADDRESSES.evm });
     expect(permit.status).toBe(200);
-    if (permit.data.required) {
-      expect(permit.data.permitParams.value.spender.toLowerCase())
-        .not.toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
-      expect(permit.data.permitParams.value.value).toBe('5000000');
-    }
+    expect(permit.data.required).toBe(true);
+    expect(permit.data.permitParams.value.spender.toLowerCase())
+      .not.toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
+    expect(permit.data.permitParams.value.value).toBe('5000000');
   });
 
   // Test 36: the direct transfer is opt-in and only for an externally owned swapper
@@ -1842,13 +1871,163 @@ describe('Approval endpoint and refundAddress for existing quote types', () => {
     expect(conflicting.status).toBe(400);
     expect(conflicting.data.error).toContain('do not match');
 
-    // MCTP refunds to the destination wallet and nowhere else
-    const mctp = await fetchQuote({ ...swiftRoute, mctp: true });
-    expect(mctp.type).toBe('MCTP');
-    const mctpOther = await buildTransactionRaw(mctp, { ...params, refundAddress: OTHER_EVM_ADDRESS });
-    expect(mctpOther.status).toBe(400);
-    expect(mctpOther.data.error).toContain('can only refund to the destination address');
-    const mctpDestination = await buildTransactionRaw(mctp, { ...params, refundAddress: ADDRESSES.solana });
-    expect(mctpDestination.data.success).toBe(true);
+    // Fast MCTP refunds to the destination wallet and nowhere else
+    const fastMctp = await fetchQuote({ ...swiftRoute, fastMctp: true });
+    expect(fastMctp.type).toBe('FAST_MCTP');
+    const fastMctpOther = await buildTransactionRaw(fastMctp, { ...params, refundAddress: OTHER_EVM_ADDRESS });
+    expect(fastMctpOther.status).toBe(400);
+    expect(fastMctpOther.data.error).toContain('can only refund to the destination address');
+    const fastMctpDestination = await buildTransactionRaw(fastMctp, { ...params, refundAddress: ADDRESSES.solana });
+    expect(fastMctpDestination.data.success).toBe(true);
+  });
+});
+
+describe('API version 2', () => {
+  // Test 45: version 2 shares its handlers with version 1
+  it('Test 45: /v2 serves the endpoints of version 1 except /forwarder-address', async () => {
+    const health = await getRaw(`${V2}/health`);
+    expect(health.status).toBe(200);
+    expect(health.data.status).toBe('ok');
+
+    const tokens = await getRaw(`${V2}/tokens?chain=base`);
+    expect(tokens.status).toBe(200);
+    expect(tokens.data.tokens.length).toBeGreaterThan(0);
+
+    // An empty body is turned down by the handler itself, so the path is served
+    for (const path of ['/quote', '/build', '/submit', '/permit-params', '/approval', '/hypercore/permit-params']) {
+      const result = await postJsonRaw(`${V2}${path}`, {});
+      expect(result.status, path).toBe(400);
+      expect(result.data.code, path).toBe('INVALID_REQUEST');
+    }
+
+    // The forwarder is not the spender of every quote type, so version 2 has
+    // no endpoint for it: POST /v2/approval answers per quote. Version 1 keeps it.
+    expect((await getRaw(`${V2}/forwarder-address`)).status).toBe(404);
+    const forwarder = await getRaw('/forwarder-address');
+    expect(forwarder.status).toBe(200);
+    expect(forwarder.data.forwarderAddress.toLowerCase()).toBe(sdkAddresses.MAYAN_FORWARDER_CONTRACT.toLowerCase());
+  });
+
+  // Test 46: a quote is signed by the price API, whichever version handed it out
+  it('Test 46: a quote from either version builds on either version', async () => {
+    const query = {
+      fromToken: BLINK_TOKENS.usdcBase,
+      fromChain: 'base',
+      toToken: BLINK_TOKENS.usdcSolana,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      slippageBps: 'auto',
+      swift: 'true',
+      mctp: 'false',
+      fastMctp: 'false',
+      blink: 'false',
+    };
+    const params = {
+      swapperAddress: ADDRESSES.evm,
+      destinationAddress: ADDRESSES.solana,
+      signerChainId: CHAIN_IDS.base,
+    };
+
+    for (const quotePrefix of ['', V2]) {
+      const { status, data } = await getQuoteRaw(query, quotePrefix);
+      expect(status).toBe(200);
+      const quote = data.quotes.find((q: any) => q.type === 'SWIFT');
+      expect(quote).toBeDefined();
+
+      for (const buildPrefix of ['', V2]) {
+        const built = await postJsonRaw(`${buildPrefix}/build`, { quote, params });
+        expect(built.status).toBe(200);
+        expect(built.data.transaction.chainCategory).toBe('evm');
+        expect(built.data.transaction.quoteType).toBe('SWIFT');
+      }
+    }
+  });
+});
+
+describe('Upstream refusals', () => {
+  // Test 47: the SDK sends the client's key to Blink. Blink keeps its own list
+  // of keys and refuses one it does not know, even when the price API accepts
+  // it, so the server repeats the request without the key.
+  it.skipIf(!API_KEY)('Test 47: a BLINK quote is built and gets its approval with an API key', async (ctx) => {
+    const blinkQuote = async (query: Record<string, string>) => {
+      const { data } = await getQuoteRaw({ slippageBps: 'auto', ...query }, V2, API_KEY);
+      return data.success ? data.quotes.find((q: any) => isBlink(q) && !q.gasless) : undefined;
+    };
+
+    // A source swap: every build asks Blink for the swap instructions, so it
+    // cannot pass on the SDK's cached contract list
+    const sourceSwap = await blinkQuote({
+      fromToken: ethers.ZeroAddress,
+      fromChain: 'arbitrum',
+      toToken: BLINK_TOKENS.usdcBase,
+      toChain: 'base',
+      amountIn64: '2000000000000000',
+      destinationAddress: ADDRESSES.evm,
+      swapperAddress: ADDRESSES.evm,
+    });
+    const usdc = await blinkQuote({
+      fromToken: BLINK_TOKENS.usdcBase,
+      fromChain: 'base',
+      toToken: BLINK_TOKENS.usdcSolana,
+      toChain: 'solana',
+      amountIn64: '5000000',
+      destinationAddress: ADDRESSES.solana,
+      swapperAddress: ADDRESSES.evm,
+    });
+    if (!sourceSwap && !usdc) return ctx.skip();
+
+    if (sourceSwap) {
+      const built = await postJsonRaw(`${V2}/build`, {
+        quote: sourceSwap,
+        params: { swapperAddress: ADDRESSES.evm, destinationAddress: ADDRESSES.evm, signerChainId: CHAIN_IDS.arbitrum },
+      }, API_KEY);
+      expect(built.data.error).toBeUndefined();
+      expect(built.status).toBe(200);
+      expect(built.data.transaction.quoteType).toBe('BLINK');
+    }
+
+    if (usdc) {
+      for (const path of ['/approval', '/permit-params']) {
+        const answer = await postJsonRaw(`${V2}${path}`, { quote: usdc, walletAddress: ADDRESSES.evm }, API_KEY);
+        expect(answer.data.error).toBeUndefined();
+        expect(answer.status).toBe(200);
+        expect(answer.data.success).toBe(true);
+      }
+      const built = await postJsonRaw(`${V2}/build`, {
+        quote: usdc,
+        params: { swapperAddress: ADDRESSES.evm, destinationAddress: ADDRESSES.solana, signerChainId: CHAIN_IDS.base },
+      }, API_KEY);
+      expect(built.data.error).toBeUndefined();
+      expect(built.status).toBe(200);
+    }
+  });
+
+  // Test 48: an upstream API refuses with a JSON body, which the SDK throws as
+  // it is. The price API names its reason `msg`, not `message`.
+  it('Test 48: a refused build names the upstream reason', async (ctx) => {
+    const { data } = await getQuoteRaw({
+      // sbUSDT: swapped to USDC by Mayan's backend before bridging
+      fromToken: '0x375f70cf2ae4c00bf37117d0c85a2c71545e6ee05c4a5c7d282cd66a4504b068::usdt::USDT',
+      fromChain: 'sui',
+      toToken: BLINK_TOKENS.usdcSolana,
+      toChain: 'solana',
+      amountIn64: '6000000',
+      slippageBps: 'auto',
+      fastMctp: 'true',
+      swift: 'false',
+    });
+    const quote = data.success ? data.quotes.find((q: any) => q.type === 'FAST_MCTP') : undefined;
+    if (!quote) return ctx.skip();
+
+    // A wallet that holds none of the coin
+    const emptyWallet = `0x${'0'.repeat(61)}abc`;
+    const built = await postJsonRaw('/build', {
+      quote,
+      params: { swapperAddress: emptyWallet, destinationAddress: ADDRESSES.solana },
+    });
+    expect(built.status).toBe(500);
+    expect(built.data.code).toBe('BUILD_FAILED');
+    expect(built.data.error).toBeTruthy();
+    expect(built.data.error).not.toBe('Unknown error');
   });
 });
